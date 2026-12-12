@@ -826,6 +826,7 @@ function drawOutline(now) {
     border.restore();
     border.save();
     border.globalCompositeOperation = "destination-out";
+    border.fillStyle = "#000";
     border.fill(shape);
     border.restore();
     border.fillStyle = "#fff8e014";
