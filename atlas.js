@@ -137,8 +137,11 @@ function startInertia() {
   if (Math.abs(b[3] / a[3] - 1) > 0.01 || b[0] === a[0]) return;
   const vx = (b[1] - a[1]) / (b[0] - a[0]),
     vy = (b[2] - a[2]) / (b[0] - a[0]);
-  if (Math.hypot(vx, vy) < 0.25) return;
-  inertia = { vx, vy, last: now };
+  const speed = Math.hypot(vx, vy);
+  if (speed < 0.25) return;
+  // A gentle glide: cap the flick speed so the sheet never flies off.
+  const cap = Math.min(1, 2.2 / speed);
+  inertia = { vx: vx * cap, vy: vy * cap, last: now };
 }
 function stopInertia() {
   inertia = null;
@@ -147,7 +150,7 @@ function stepInertia(now) {
   if (!inertia) return;
   const dt = Math.min(40, now - inertia.last);
   inertia.last = now;
-  const decay = Math.exp(-dt / 300);
+  const decay = Math.exp(-dt / 260);
   inertia.vx *= decay;
   inertia.vy *= decay;
   if (Math.hypot(inertia.vx, inertia.vy) < 0.02) return stopInertia();
@@ -594,14 +597,10 @@ function drawLabels() {
   const at = (p) => transform.apply(p);
   drawFrameText(fits);
 
-  // Countries first, so the big names hold their place.
-  for (const c of countries) {
-    if (target && c === target) continue;
-    const alpha = ramp(detail, c.threshold - 0.35, c.threshold);
-    if (alpha <= 0 || !overlapsView(c.bounds)) continue;
-    const [[l, t], [r, b]] = c.bounds;
-    const span = Math.max(r - l, b - t) * k;
-    if (span > width * 2.6 && detail > 4) continue;
+  // Big countries first, so the big names hold their place. Microstates
+  // wait until after the capitals, so Vatican City never hides Rome.
+  const small = [];
+  const countryLabel = (c, span) => {
     const [x, y] = at(c.point);
     // Small states get small lettering, so Monaco never outshouts France.
     const fit = Math.min(1, Math.sqrt(span / 110));
@@ -609,8 +608,18 @@ function drawLabels() {
       9.5,
       Math.min(30, 10.5 + Math.sqrt(detail) * 2.3 + (c.threshold < 0.5 ? 2 : 0)) * fit,
     );
-    if (text(c.name.toUpperCase(), x, y, size, "FellSC, Georgia, serif", "#352a1e", "#f3e7cbd0", alpha, size * 0.14))
+    if (text(c.name.toUpperCase(), x, y, size, "FellSC, Georgia, serif", "#352a1e", "#f3e7cbd0", ramp(detail, c.threshold - 0.35, c.threshold), size * 0.14))
       drawn.add(c.name);
+  };
+  for (const c of countries) {
+    if (target && c === target) continue;
+    const alpha = ramp(detail, c.threshold - 0.35, c.threshold);
+    if (alpha <= 0 || !overlapsView(c.bounds)) continue;
+    const [[l, t], [r, b]] = c.bounds;
+    const span = Math.max(r - l, b - t) * k;
+    if (span > width * 2.6 && detail > 4) continue;
+    if (span < 60 && detail > 3) small.push([c, span]);
+    else countryLabel(c, span);
   }
 
   // Oceans in wide italic capitals.
@@ -666,6 +675,14 @@ function drawLabels() {
   };
   let i = 0;
   for (; i < list.length && list[i].kind === 2; i++) drawCity(list[i]);
+  for (const [c, span] of small) countryLabel(c, span);
+  // Up close the towns outrank the province names; further out only the
+  // great cities do.
+  const before = [],
+    after = [];
+  for (; i < list.length; i++)
+    (detail >= 8 || list[i].pop >= 1e6 ? before : after).push(list[i]);
+  before.forEach(drawCity);
 
   // Provinces in italic, between capitals and towns.
   const regionAlpha = ramp(detail, 2.8, 4);
@@ -684,12 +701,13 @@ function drawLabels() {
     if (!usLoaded) for (const st of states) labels.push(st);
     labels.sort((a, b) => (a.rank || 0) - (b.rank || 0) || b.area - a.area);
     for (const r of labels) {
+      if (drawn.has(r.name)) continue;
       const [x, y] = at(r.point);
       const size = Math.min(17, 10.5 + Math.sqrt(detail) * 0.9);
       text(r.name, x, y, size, "italic " + "Fell, Georgia, serif", "#6a5134", "#f2e6c8a0", regionAlpha * 0.95, size * 0.12);
     }
   }
-  for (; i < list.length; i++) drawCity(list[i]);
+  after.forEach(drawCity);
 
   // Named lakes.
   const water = detail >= 5.6 && hydroDetail ? hydroDetail : hydro;
