@@ -51,7 +51,7 @@ function atlasIllustrations(features, buttons) {
     brush.stroke();
   }
   paint({ type: "Sphere" }, "#8fb8d0", "#38564c", 1.5);
-  paint({ type: "Sphere" }, brush.createPattern(waves, "repeat"));
+  paint({ type: "Sphere" }, brush.createPattern(seaEngraving(), "repeat"));
   for (const feature of features)
     paint(feature, feature.color, "#576a58", 0.55);
   paint(d3.geoGraticule().step([20, 15])(), null, "#637e736b", 0.65);
