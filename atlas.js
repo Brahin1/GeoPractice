@@ -234,8 +234,14 @@ function camera(lon, lat, k, animated = true, onDone) {
     .call(zoom.transform, goal)
     .on("end", () => onDone?.());
 }
+// On a tall phone the whole sheet would be a thin strip, so the world view
+// opens closer, filling more of the height, and the reader pans across it.
+function worldFill() {
+  return Math.max(1, Math.min(2.4, (height * 0.58) / (MAP[1] * base)));
+}
 function worldView(animated = true) {
-  camera(0, 4, base, animated);
+  const fill = worldFill();
+  camera(fill > 1.2 ? 14 : 0, fill > 1.2 ? 22 : 4, base * fill, animated);
 }
 function reset() {
   dismissProfile();
@@ -247,6 +253,7 @@ function resize() {
     h = canvas.clientHeight;
   const r = Math.min(devicePixelRatio || 1, 2);
   if (!w || !h || (w === width && h === height && r === ratio)) return;
+  const first = !width;
   const center = width
     ? projection.invert(transform.invert([width / 2, height / 2]))
     : [0, 4];
@@ -272,7 +279,8 @@ function resize() {
       [MAP[0] + SHEET_PAD + 300, MAP[1] + SHEET_PAD + 220],
     ]);
   if (oldBase !== base) clearTiles();
-  camera(...center, base * level, false);
+  if (first) worldView(false);
+  else camera(...center, base * level, false);
   requestDraw();
 }
 function requestDraw() {
@@ -1298,7 +1306,7 @@ function practice() {
   );
   target = pool[Math.floor(Math.random() * pool.length)];
   dismissProfile();
-  if (transform.k / base > 1.3) worldView();
+  if (transform.k / base > worldFill() * 1.3) worldView();
   document.body.classList.add("practicing");
   $("practice").setAttribute("aria-pressed", "true");
   setMessage("Find " + target.name, "quest");
