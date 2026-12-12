@@ -36,10 +36,21 @@ function createPrinter(send, inWorker) {
     b[0][0] <= box[2] + pad &&
     b[1][1] >= box[1] - pad &&
     b[0][1] <= box[3] + pad;
+  // A ring wound the wrong way reads as "everywhere but this lake" and would
+  // flood the whole tile, so turn any such polygon the right way round.
+  const rewound = (f) => {
+    if (!/Polygon/.test(f.geometry?.type) || d3.geoArea(f) <= 2 * Math.PI) return f;
+    const flip = (rings) => rings.map((ring) => ring.slice().reverse());
+    const g = f.geometry;
+    const coordinates =
+      g.type === "Polygon" ? flip(g.coordinates) : g.coordinates.map(flip);
+    return { ...f, geometry: { ...g, coordinates } };
+  };
   const toShapes = (topo, name) =>
     topojson
       .feature(topo, topo.objects[name])
-      .features.map((f) => ({
+      .features.map(rewound)
+      .map((f) => ({
         d: path(f) || "",
         rank: f.properties.scalerank,
         name: f.properties.name,

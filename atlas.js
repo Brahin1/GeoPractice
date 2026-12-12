@@ -1395,8 +1395,16 @@ async function start() {
     rank: (capital ? 2e9 : 0) + pop,
     threshold: capital ? 2.4 : pop > 1000000 ? 4 : 7,
   }));
+  const rewound = (f) => {
+    if (!/Polygon/.test(f.geometry?.type) || d3.geoArea(f) <= 2 * Math.PI) return f;
+    const flip = (rings) => rings.map((ring) => ring.slice().reverse());
+    const g = f.geometry;
+    const coordinates =
+      g.type === "Polygon" ? flip(g.coordinates) : g.coordinates.map(flip);
+    return { ...f, geometry: { ...g, coordinates } };
+  };
   const toShapes = (topo, name) =>
-    topojson.feature(topo, topo.objects[name]).features.map((f) => ({
+    topojson.feature(topo, topo.objects[name]).features.map(rewound).map((f) => ({
       shape: new Path2D(path(f)),
       bounds: path.bounds(f),
       rank: f.properties.scalerank,
