@@ -16,6 +16,11 @@ const projection = d3
   .translate([480, 240]);
 const path = d3.geoPath(projection);
 const debug = new URLSearchParams(location.search).has("debug");
+if (debug)
+  addEventListener("error", (e) => {
+    const out = $("loadStatus");
+    if (out) out.textContent += " [" + e.message + " @" + (e.filename || "").split("/").pop() + ":" + e.lineno + "]";
+  });
 
 // Washes in the colours plates were tinted with after printing.
 const palette = [
@@ -1617,6 +1622,8 @@ async function start() {
 }
 start().catch((err) => {
   console.error(err);
+  if (debug) $("loadStatus").textContent = String(err.stack || err);
+  else
   $("loadStatus").textContent = "Map data could not load. Refresh to try again.";
 });
 
