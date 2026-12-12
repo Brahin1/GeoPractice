@@ -597,7 +597,7 @@ function drawLabels() {
   // Countries first, so the big names hold their place.
   for (const c of countries) {
     if (target && c === target) continue;
-    const alpha = Math.min(1, 0.8 + detail - c.threshold);
+    const alpha = ramp(detail, c.threshold - 0.25, c.threshold + 0.15);
     if (alpha <= 0 || !overlapsView(c.bounds)) continue;
     const [[l, t], [r, b]] = c.bounds;
     const span = Math.max(r - l, b - t) * k;
@@ -1376,7 +1376,11 @@ async function start() {
           }
         }
     }
-    c.threshold = Math.min(6, Math.max(0.2, (row?.[3] || 4) * 0.53 - 0.55));
+    c.threshold = Math.min(6, Math.max(0.2, (row?.[3] || 4) * 0.53 - 0.6));
+    // Specks of island wait until they are big enough to letter beside.
+    const [[l, t], [r, b]] = c.bounds;
+    const span = Math.max(r - l, b - t);
+    if (span < 2.5) c.threshold = Math.max(c.threshold, 2.6 - span * 0.3);
   });
   startPrinter(
     Object.fromEntries(countries.map((c) => [c.key, { color: c.color, fill: c.fill }])),

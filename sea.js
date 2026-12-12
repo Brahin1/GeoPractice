@@ -82,7 +82,7 @@ function createSea(canvas, paperTile) {
         float dash = noise(vec2((q.x + uT * 2.4 * (mod(row, 2.0) * 2.0 - 1.0)) / 256.0,
                                 row * 37.0 / 256.0));
         ink *= smoothstep(0.40, 0.52, dash);
-        lines = ink * (mod(row, 3.0) == 0.0 ? 0.20 : 0.34);
+        lines = ink * (mod(row, 3.0) == 0.0 ? 0.13 : 0.24);
       }
       // Shore lining: ripples engraved parallel to every coast, drifting slowly
       // out to sea, over a calmer, paler band of shallow water.
@@ -98,11 +98,13 @@ function createSea(canvas, paperTile) {
       float n = dpx / spacing - uT * 0.06;
       float fr = fract(n);
       float dl = min(fr, 1.0 - fr) * spacing;
-      float ring = (1.0 - smoothstep(0.25, 0.95, dl))
-        * (1.0 - smoothstep(band * 0.3, band, dpx))
+      // Each ring fainter than the one inside it, so the lining dies away
+      // into open water instead of ending on a hard edge.
+      float fall = 1.0 - smoothstep(0.0, band, dpx);
+      float ring = (1.0 - smoothstep(0.2, 0.85, dl)) * fall * fall
         * smoothstep(1.0, 3.0, dpx) * lining;
       water = mix(water, vec3(0.17, 0.30, 0.36), lines);
-      water = mix(water, vec3(0.22, 0.36, 0.38), ring * 0.6);
+      water = mix(water, vec3(0.24, 0.38, 0.40), ring * 0.65);
       // A slow breathing shimmer across the open sea.
       water += 0.018 * sin(uT * 0.4 + q.x * TAU * 2.0 / P + q.y * TAU * 3.0 / P);
 
