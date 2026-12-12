@@ -1,3 +1,19 @@
+@font-face {
+  font-family: Fell;
+  src: url(assets/fonts/fell.woff2) format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: Fell;
+  font-style: italic;
+  src: url(assets/fonts/fell-italic.woff2) format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: FellSC;
+  src: url(assets/fonts/fell-sc.woff2) format("woff2");
+  font-display: swap;
+}
 :root {
   --ink: #213e35;
   --paper: #f4f2e9;
@@ -42,7 +58,7 @@ canvas:focus-visible {
   inset: 0;
 }
 #mapPage {
-  background: #91bdc8;
+  background: #3a2a1d;
 }
 #map {
   display: block;
@@ -63,10 +79,10 @@ canvas:focus-visible {
 .on-home #mapPage {
   overflow: hidden;
 }
-.on-home #map {
+.on-home #stage {
   transform: scale(1.14);
 }
-.on-home #mapPage > :not(canvas) {
+.on-home #mapPage > :not(#stage, #vignette) {
   visibility: hidden;
 }
 .home-wrap {
@@ -322,8 +338,8 @@ form button {
   padding: 10px 14px;
 }
 @media (max-width: 650px) {
-  .on-home #map {
-    transform: scale(3.8);
+  .on-home #stage {
+    transform: scale(2.6);
   }
   .home-wrap {
     width: 94%;
@@ -626,4 +642,401 @@ a {
 }
 body:has(#mapPage > .creases) {
   background: var(--grain) #e5e5dc;
+}
+
+/* ---------- the game map ---------- */
+#stage {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 40%;
+  will-change: transform;
+}
+#stage > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#sea,
+#ships,
+#outline,
+#folds,
+#vignette {
+  pointer-events: none;
+}
+#sea {
+  background: #3a2a1d;
+}
+.no-webgl #sea {
+  background:
+    var(--grain),
+    radial-gradient(ellipse at 50% 45%, #b9cbc2, #8faaa2 70%, #4a3826 100%);
+}
+#folds {
+  right: auto;
+  bottom: auto;
+  transform-origin: 0 0;
+  background-size: 100% 100%;
+  mix-blend-mode: multiply;
+  opacity: 0;
+}
+#vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    transparent 58%,
+    #2a1a0c2e 82%,
+    #1c10065c 100%
+  );
+}
+#clouds {
+  position: absolute;
+  inset: -10%;
+  pointer-events: none;
+  z-index: 4;
+  transform-origin: 50% 45%;
+}
+#clouds i {
+  position: absolute;
+  width: 70%;
+  height: 60%;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    #f6eedb 0%,
+    #efe4ca 45%,
+    #efe4ca00 100%
+  );
+  filter: blur(6px);
+}
+#clouds i:nth-child(1) { left: -12%; top: -8%; }
+#clouds i:nth-child(2) { left: 40%; top: -14%; }
+#clouds i:nth-child(3) { left: -18%; top: 38%; }
+#clouds i:nth-child(4) { left: 46%; top: 44%; }
+#clouds i:nth-child(5) { left: 14%; top: 16%; width: 76%; height: 74%; }
+#clouds i:nth-child(6) { left: 24%; top: 58%; }
+
+/* Instruments on the desk, in sepia and parchment. */
+#mapPage {
+  --ink: #3a2c1e;
+  --paper: #f1e5c8;
+  --line: #b59a72;
+  font-family: Fell, Georgia, serif;
+  color: var(--ink);
+}
+.mapbar,
+.controls,
+#location,
+#message:not(:empty),
+#score {
+  border: 3px double #5c4630;
+  background:
+    var(--grain),
+    linear-gradient(#f4e9cf, #ead9b3);
+  box-shadow:
+    0 6px 18px #1d120a55,
+    inset 0 0 16px #8a5d2c2a;
+  color: var(--ink);
+}
+.mapbar .brand,
+.pill,
+#location,
+#message,
+#score,
+.controls button {
+  font-family: Fell, Georgia, serif;
+}
+.mapbar .brand {
+  font-family: FellSC, Georgia, serif;
+  letter-spacing: 1px;
+}
+#mapPage input {
+  font-family: Fell, Georgia, serif;
+  font-size: 16px;
+}
+#mapPage input::placeholder {
+  color: #7d6447;
+  font-style: italic;
+}
+.pill {
+  border-color: #7d6142;
+  background: var(--grain) #f3e7ca;
+  font-family: FellSC, Georgia, serif;
+  letter-spacing: 1px;
+}
+.pill[aria-pressed="true"] {
+  background: var(--grain) #7d1f14;
+  border-color: #5b150d;
+}
+.controls button {
+  font-size: 24px;
+  transition:
+    background 0.2s,
+    color 0.2s;
+}
+.controls button:hover {
+  background: #e2cfa6;
+  color: #7d1f14;
+  filter: none;
+}
+#location {
+  font-size: 14px;
+  font-style: italic;
+  padding: 6px 14px 7px;
+  min-width: 180px;
+  text-align: center;
+}
+#location #view {
+  font-style: normal;
+  font-family: FellSC, Georgia, serif;
+  letter-spacing: 0.6px;
+}
+#scalebar {
+  position: absolute;
+  left: 18px;
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 48px);
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  column-gap: 0;
+  pointer-events: none;
+  color: #2f2418;
+  font:
+    12px/1 Fell,
+    Georgia,
+    serif;
+  text-shadow:
+    0 0 3px #f1e5c8,
+    0 0 3px #f1e5c8;
+}
+#scalebar i {
+  grid-column: 1 / span 2;
+  display: block;
+  width: var(--w, 120px);
+  height: 7px;
+  border: 1px solid #2f2418;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      #2f2418 0 25%,
+      #f1e5c8 25% 50%
+    );
+  box-shadow: 0 0 0 2px #f1e5c8aa;
+  transition: width 0.25s ease-out;
+}
+#scalebar span {
+  margin-top: 4px;
+}
+#scalebar b {
+  margin-top: 4px;
+  font-weight: normal;
+  justify-self: end;
+  position: relative;
+  left: calc(var(--w, 120px) - 100% - 8px);
+}
+#scalebar em {
+  grid-column: 1 / span 2;
+  font-size: 10px;
+  margin-top: 3px;
+  font-family: FellSC, Georgia, serif;
+  font-style: normal;
+  letter-spacing: 1.2px;
+}
+
+/* A ribbon cartouche that names the country you have flown into. */
+#banner {
+  position: absolute;
+  left: 50%;
+  top: max(70px, calc(env(safe-area-inset-top) + 62px));
+  display: grid;
+  justify-items: center;
+  padding: 8px 46px 10px;
+  color: #3a2a1b;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -8px) scale(0.92);
+  background:
+    var(--grain),
+    linear-gradient(#f6ebd0, #e7d3a8);
+  clip-path: polygon(0 0, 100% 0, 96% 50%, 100% 100%, 0 100%, 4% 50%);
+  filter: drop-shadow(0 4px 6px #20140a66);
+}
+#banner::before {
+  content: "";
+  position: absolute;
+  inset: 4px 22px;
+  border-block: 1px solid #6c5233;
+}
+#banner small {
+  font: 11px FellSC, Georgia, serif;
+  letter-spacing: 3px;
+  color: #7d1f14;
+}
+#banner b {
+  font: 30px/1.1 FellSC, Georgia, serif;
+  font-weight: normal;
+  letter-spacing: 3px;
+}
+#banner.show {
+  animation: banner 3s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes banner {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.9);
+    clip-path: polygon(48% 0, 52% 0, 52% 50%, 52% 100%, 48% 100%, 48% 50%);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+    clip-path: polygon(0 0, 100% 0, 96% 50%, 100% 100%, 0 100%, 4% 50%);
+  }
+  82% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -6px) scale(0.98);
+  }
+}
+
+#message:not(:empty) {
+  font-size: 17px;
+  left: 50%;
+  top: auto;
+  bottom: max(18px, calc(env(safe-area-inset-bottom) + 10px));
+  transform: translateX(-50%);
+  padding: 9px 20px 10px;
+  white-space: nowrap;
+}
+#message[data-tone="quest"] {
+  font-family: FellSC, Georgia, serif;
+  letter-spacing: 0.6px;
+}
+#message[data-tone="good"] {
+  color: #6d1a10;
+}
+#message[data-tone="bad"] {
+  color: #3a2c1e;
+}
+#message.pop {
+  animation: pop 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+#message[data-tone="bad"].pop {
+  animation: shake 0.42s ease-out;
+}
+@keyframes pop {
+  from {
+    transform: translateX(-50%) scale(0.85);
+    opacity: 0.4;
+  }
+}
+@keyframes shake {
+  20% { transform: translateX(calc(-50% - 7px)); }
+  40% { transform: translateX(calc(-50% + 6px)); }
+  60% { transform: translateX(calc(-50% - 4px)); }
+  80% { transform: translateX(calc(-50% + 2px)); }
+}
+#score {
+  position: absolute;
+  right: 12px;
+  top: max(12px, env(safe-area-inset-top));
+  padding: 8px 14px;
+  font-size: 14px;
+  font-style: italic;
+}
+#debug {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  padding: 4px 8px;
+  font: 12px/1.3 ui-monospace, monospace;
+  background: #000a;
+  color: #fff;
+  pointer-events: none;
+}
+
+/* The country scroll with real rollers. */
+#profile::before,
+#profile::after {
+  content: none;
+}
+#profile .roller {
+  position: absolute;
+  left: -10px;
+  right: -10px;
+  height: 14px;
+  z-index: 2;
+  border: 1px solid #6e4727;
+  border-radius: 7px;
+  background:
+    linear-gradient(
+      to right,
+      #3e220f 0 2%,
+      #a27746 2% 3.5%,
+      transparent 3.5% 96.5%,
+      #a27746 96.5% 98%,
+      #3e220f 98%
+    ),
+    linear-gradient(#8a5b2e, #e6c68d 22%, #fbe9c0 38%, #cba36d 72%, #6d4421);
+  box-shadow: 0 3px 5px #38221266;
+}
+#profile .roller.top {
+  top: -7px;
+}
+#profile .roller.bottom {
+  bottom: -7px;
+}
+#profile,
+.profile-head h2,
+dl,
+#expand {
+  font-family: Fell, Georgia, serif;
+}
+.profile-head h2 {
+  font-family: FellSC, Georgia, serif;
+  letter-spacing: 0.5px;
+}
+
+/* Loading and the home screen in the same hand. */
+#loadBar {
+  height: 3px;
+  margin-top: 10px;
+  background: linear-gradient(90deg, #5c4630 calc(var(--p, 0) * 100%), #5c463022 0);
+  transition: opacity 0.6s;
+}
+.ready #loadBar {
+  opacity: 0;
+}
+.creases {
+  mix-blend-mode: normal;
+}
+body:has(#mapPage > .creases) {
+  background: #3a2a1d;
+}
+@media (max-width: 650px) {
+  #banner b {
+    font-size: 22px;
+  }
+  #banner {
+    top: 72px;
+    padding-inline: 30px;
+  }
+  #scalebar {
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 46px);
+  }
+  #score {
+    top: 66px;
+  }
+  #location {
+    min-width: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #banner.show {
+    animation-duration: 3s;
+    animation-timing-function: steps(1, end);
+  }
 }
