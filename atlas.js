@@ -609,7 +609,14 @@ function drawLabels() {
   // wait until after the capitals, so Vatican City never hides Rome.
   const small = [];
   const countryLabel = (c, span) => {
-    const [x, y] = at(c.point);
+    let [x, y] = at(c.point);
+    // Up close, step the name aside rather than letter it over the capital.
+    const capital = detail >= 3 && c.hi?.cities.find((v) => v.kind === 2);
+    if (capital) {
+      const [cx, cy] = at(capital.point);
+      const half = c.name.length * 9;
+      if (Math.abs(cy - y) < 26 && cx > x - half - 70 && cx < x + half) y = cy + (cy > y ? -30 : 30);
+    }
     // Small states get small lettering, so Monaco never outshouts France.
     const fit = Math.min(1, Math.sqrt(span / 110));
     const size = Math.max(
