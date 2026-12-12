@@ -1,35 +1,120 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#f7f3e8"><meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="manifest" href="atlas.webmanifest"><link rel="icon" href="compass.svg"><link rel="apple-touch-icon" href="assets/icon.png"><link rel="stylesheet" href="style.css">
-<title>Field Atlas · Interactive world atlas</title>
-</head>
-<body class="on-home">
-<main id="mapPage" inert aria-label="World atlas">
-  <canvas id="map" tabindex="0" aria-label="Interactive world map. Use arrow keys to pan, plus and minus to zoom, or search for a country."></canvas>
-  <header class="mapbar"><button id="home" class="brand"><img src="compass.svg" alt=""> Home</button>
-  <form id="search"><input id="query" type="search" list="countries" placeholder="Find a country…" aria-label="Find a country"><datalist id="countries"></datalist><button aria-label="Search">⌕</button></form>
-  <button id="practice" class="pill">Practice</button></header>
-  <div id="location"><span id="view">World view</span> · <span id="level">1×</span></div>
-  <div class="controls"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Reset world view">◎</button></div>
-  <output id="message" aria-live="polite"></output>
-  <aside id="profile" hidden aria-labelledby="countryName"><button id="closeProfile" aria-label="Close country profile">×</button><div class="profile-head"><img id="flag" alt=""><div><small id="regionName"></small><h2 id="countryName"></h2></div></div><dl id="basics"></dl>
-  <div id="more" hidden><dl id="details"></dl><p id="sources"></p></div>
-  <button id="expand" aria-expanded="false" aria-controls="more">Country details ↓</button></aside>
-</main>
-<section id="landing" aria-label="Home">
-  <div class="home-wrap">
-    <header class="mast"><span class="brand"><img src="compass.svg" alt="">Field Atlas</span></header>
-    <div class="sheet">
-      <section class="hero"><div class="hero-copy"><h1>World<br><i>atlas.</i></h1><p>Trace borders, discover capitals, and learn the countries of the world.</p>
-      <div class="actions"><button id="explore" class="primary" disabled>Go to map <span>→</span></button><button id="homePractice" disabled>Practice <span>↗</span></button></div></div>
-      <figure aria-label="Illustrated globe centered on Europe and Africa"><canvas id="globe"></canvas><figcaption>ORTHOGRAPHIC PROJECTION</figcaption></figure></section>
-      <section class="regions"><div class="section-title"><h2>Jump to a region</h2><span aria-hidden="true"></span></div><div id="regions"></div></section>
-    </div>
-    <footer><span>Cartography · Natural Earth</span></footer><output id="loadStatus" aria-live="polite">Preparing atlas…</output>
-  </div>
-</section>
-<script src="assets/d3.js"></script><script src="assets/topojson.js"></script><script src="art.js"></script><script src="atlas.js"></script>
-</body></html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f7f3e8" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="atlas.webmanifest" />
+    <link rel="icon" href="compass.svg" />
+    <link rel="apple-touch-icon" href="assets/icon.png" />
+    <link rel="stylesheet" href="style.css" />
+    <title>Field Atlas · Interactive world atlas</title>
+  </head>
+  <body class="on-home">
+    <main id="mapPage" inert aria-label="World atlas">
+      <canvas
+        id="map"
+        tabindex="0"
+        aria-label="Interactive world map. Use arrow keys to pan, plus and minus to zoom, or search for a country."
+      ></canvas>
+      <canvas id="outline" aria-hidden="true"></canvas>
+      <header class="mapbar">
+        <button id="home" class="brand">
+          <img src="compass.svg" alt="" /> Home
+        </button>
+        <form id="search">
+          <input
+            id="query"
+            type="search"
+            list="countries"
+            placeholder="Find a country…"
+            aria-label="Find a country"
+          /><datalist id="countries"></datalist
+          ><button aria-label="Search">⌕</button>
+        </form>
+        <button id="practice" class="pill">Practice</button>
+      </header>
+      <div id="location">
+        <span id="view">World view</span> · <span id="level">1×</span>
+      </div>
+      <div class="controls">
+        <button id="plus" aria-label="Zoom in">+</button
+        ><button id="minus" aria-label="Zoom out">−</button
+        ><button id="reset" aria-label="Reset world view">◎</button>
+      </div>
+      <output id="message" aria-live="polite"></output>
+      <aside id="profile" hidden aria-labelledby="countryName">
+        <div id="profileBody">
+          <button id="closeProfile" aria-label="Close country profile">
+            ×
+          </button>
+          <div class="profile-head">
+            <img id="flag" alt="" />
+            <div>
+              <small id="regionName"></small>
+              <h2 id="countryName"></h2>
+            </div>
+          </div>
+          <div class="ornament" aria-hidden="true">&#10087;</div>
+          <dl id="basics"></dl>
+          <div id="more" hidden>
+            <dl id="details"></dl>
+            <p id="sources"></p>
+          </div>
+          <button id="expand" aria-expanded="false" aria-controls="more">
+            Country details ↓
+          </button>
+        </div>
+      </aside>
+    </main>
+    <section id="landing" aria-label="Home">
+      <div class="home-wrap">
+        <header class="mast">
+          <span class="brand"><img src="compass.svg" alt="" />Field Atlas</span>
+        </header>
+        <div class="sheet">
+          <section class="hero">
+            <div class="hero-copy">
+              <h1>World<br /><i>atlas.</i></h1>
+              <p>
+                Trace borders, discover capitals, and learn the countries of the
+                world.
+              </p>
+              <div class="actions">
+                <button id="explore" class="primary" disabled>
+                  Go to map <span>→</span></button
+                ><button id="homePractice" disabled>
+                  Practice <span>↗</span>
+                </button>
+              </div>
+            </div>
+            <figure
+              aria-label="Illustrated globe centered on Europe and Africa"
+            >
+              <canvas id="globe"></canvas>
+              <figcaption>ORTHOGRAPHIC PROJECTION</figcaption>
+            </figure>
+          </section>
+          <section class="regions">
+            <div class="section-title">
+              <h2>Jump to a region</h2>
+              <span aria-hidden="true"></span>
+            </div>
+            <div id="regions"></div>
+          </section>
+        </div>
+        <footer><span>Cartography · Natural Earth</span></footer>
+        <output id="loadStatus" aria-live="polite">Preparing atlas…</output>
+      </div>
+    </section>
+    <script src="assets/d3.js"></script>
+    <script src="assets/topojson.js"></script>
+    <script src="art.js"></script>
+    <script src="paper-motion.js"></script>
+    <script src="atlas.js"></script>
+  </body>
+</html>
