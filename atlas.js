@@ -3,7 +3,13 @@ const MAP = [960, 480];
 const SHEET_PAD = 28;
 const TILE = 384;
 const canvas = $("map");
-const ctx = canvas.getContext("2d");
+const tileCtx = canvas.getContext("2d");
+// Lettering goes on its own sheet above the selection outline, so a red
+// border never crosses a name. Drawing code writes to ctx; the frame points
+// it at whichever sheet is being drawn.
+const labelCanvas = $("labels");
+const labelCtx = labelCanvas.getContext("2d");
+let ctx = tileCtx;
 const outline = $("outline");
 const border = outline.getContext("2d");
 const shipsCanvas = $("ships");
@@ -262,7 +268,7 @@ function resize() {
   height = h;
   if (r !== ratio) clearTiles();
   ratio = r;
-  for (const c of [canvas, outline, shipsCanvas]) {
+  for (const c of [canvas, outline, shipsCanvas, labelCanvas]) {
     c.width = Math.round(width * ratio);
     c.height = Math.round(height * ratio);
   }
@@ -1128,10 +1134,15 @@ function frame(now) {
   if (needsDraw || moved) {
     needsDraw = false;
     const t0 = performance.now();
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.clearRect(0, 0, width, height);
+    for (const c of [tileCtx, labelCtx]) {
+      c.setTransform(ratio, 0, 0, ratio, 0, 0);
+      c.clearRect(0, 0, width, height);
+    }
+    ctx = tileCtx;
     drawTiles();
+    ctx = labelCtx;
     drawLabels();
+    ctx = tileCtx;
     stats.draw = performance.now() - t0;
     updateFolds();
     updateScaleBar();

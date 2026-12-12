@@ -416,7 +416,8 @@ form button {
     scroll-behavior: auto;
   }
 }
-#outline {
+#outline,
+#labels {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -660,6 +661,7 @@ body:has(#mapPage > .creases) {
 #sea,
 #ships,
 #outline,
+#labels,
 #folds,
 #vignette {
   pointer-events: none;
