@@ -1353,7 +1353,7 @@ function updatePlace(settled) {
     $("view").textContent = place;
   }
   if (detail < 1.6) bannerFor = null;
-  if (!settled || !c || detail < 2.2 || target || c === bannerFor || selected === c) return;
+  if (!settled || !c || detail < 2.2 || target || pinned || c === bannerFor || selected === c) return;
   const [[l, t], [r, b]] = c.bounds;
   const span = Math.max((r - l) * transform.k, (b - t) * transform.k);
   if (span > Math.min(width, height) * 0.4) {
