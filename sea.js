@@ -32,6 +32,8 @@ function createSea(canvas, paperTile) {
     uniform float uZoom;      // zoom relative to the world view
     uniform sampler2D uPaper;
     uniform sampler2D uNoise;
+    uniform sampler2D uDist;  // distance to the nearest coast, map units / uRange
+    uniform float uRange;
     const float P = 2048.0;
     const float TAU = 6.2831853;
 
@@ -82,7 +84,25 @@ function createSea(canvas, paperTile) {
         ink *= smoothstep(0.40, 0.52, dash);
         lines = ink * (mod(row, 3.0) == 0.0 ? 0.20 : 0.34);
       }
+      // Shore lining: ripples engraved parallel to every coast, drifting slowly
+      // out to sea, over a calmer, paler band of shallow water.
+      vec2 muv = (frag - uMap.xy) / (uMap.zw - uMap.xy);
+      float kpx = (uMap.z - uMap.x) / 960.0;
+      float dpx = texture2D(uDist, muv).r * uRange * kpx;
+      float lining = 1.0 - smoothstep(4.0, 7.5, uZoom);
+      float spacing = 6.5;
+      float band = 5.0 * spacing;
+      float near = (1.0 - smoothstep(band * 0.5, band * 1.1, dpx)) * lining;
+      lines *= 1.0 - 0.75 * near;
+      water = mix(water, vec3(0.80, 0.86, 0.81), near * 0.45);
+      float n = dpx / spacing - uT * 0.06;
+      float fr = fract(n);
+      float dl = min(fr, 1.0 - fr) * spacing;
+      float ring = (1.0 - smoothstep(0.25, 0.95, dl))
+        * (1.0 - smoothstep(band * 0.3, band, dpx))
+        * smoothstep(1.0, 3.0, dpx) * lining;
       water = mix(water, vec3(0.17, 0.30, 0.36), lines);
+      water = mix(water, vec3(0.22, 0.36, 0.38), ring * 0.6);
       // A slow breathing shimmer across the open sea.
       water += 0.018 * sin(uT * 0.4 + q.x * TAU * 2.0 / P + q.y * TAU * 3.0 / P);
 
@@ -114,7 +134,7 @@ function createSea(canvas, paperTile) {
   gl.enableVertexAttribArray(where);
   gl.vertexAttribPointer(where, 2, gl.FLOAT, false, 0, 0);
   const u = {};
-  for (const name of ["uRes", "uPx", "uMap", "uSheet", "uS", "uOff", "uG", "uGOff", "uT", "uZoom", "uPaper", "uNoise"])
+  for (const name of ["uRes", "uPx", "uMap", "uSheet", "uS", "uOff", "uG", "uGOff", "uT", "uZoom", "uPaper", "uNoise", "uDist", "uRange"])
     u[name] = gl.getUniformLocation(program, name);
 
   function texture(unit, source) {
@@ -132,10 +152,31 @@ function createSea(canvas, paperTile) {
   texture(1, periodicNoise(256));
   gl.uniform1i(u.uPaper, 0);
   gl.uniform1i(u.uNoise, 1);
+  // Until the coast distances arrive, every patch of sea counts as far out.
+  const distance = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE2);
+  gl.bindTexture(gl.TEXTURE_2D, distance);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 1, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, new Uint8Array([255]));
+  for (const [key, value] of [
+    [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+    [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
+    [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
+    [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+  ])
+    gl.texParameteri(gl.TEXTURE_2D, key, value);
+  gl.uniform1i(u.uDist, 2);
+  gl.uniform1f(u.uRange, 32);
 
   const mod = (a, n) => ((a % n) + n) % n;
   let cssWidth = 1, cssHeight = 1;
   return {
+    setDistance(data, w, h, range) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, distance);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, w, h, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, data);
+      gl.uniform1f(u.uRange, range);
+    },
     resize(width, height, ratio) {
       cssWidth = width;
       cssHeight = height;

@@ -80,9 +80,6 @@ const sea = (() => {
   }
 })();
 if (!sea) document.body.classList.add("no-webgl");
-const scratch = document.createElement("canvas");
-const scratchCtx = scratch.getContext("2d");
-const paperPattern = scratchCtx.createPattern(stock, "repeat");
 const ship = shipSprite();
 foldLayer.style.backgroundImage = "url(" + foldPrint() + ")";
 foldLayer.style.width = MAP[0] + 2 * SHEET_PAD + "px";
@@ -248,7 +245,7 @@ function resize() {
   const level = width ? transform.k / base : 1;
   width = w;
   height = h;
-  if (r !== ratio) tiles.clear();
+  if (r !== ratio) clearTiles();
   ratio = r;
   for (const c of [canvas, outline, shipsCanvas]) {
     c.width = Math.round(width * ratio);
@@ -266,7 +263,7 @@ function resize() {
       [-SHEET_PAD - 300, -SHEET_PAD - 220],
       [MAP[0] + SHEET_PAD + 300, MAP[1] + SHEET_PAD + 220],
     ]);
-  if (oldBase !== base) tiles.clear();
+  if (oldBase !== base) clearTiles();
   camera(...center, base * level, false);
   requestDraw();
 }
@@ -275,11 +272,13 @@ function requestDraw() {
 }
 
 /* ---------- tiles ---------- */
-// The map is printed into 384px tiles at half-octave zoom steps. Panning only
-// prints the new tiles at the edges, a few per frame, and coarser tiles stand
-// in until finer ones are ready, so a gesture never waits on a full redraw.
+// The map is printed into 384px tiles at half-octave zoom steps, off the page
+// in a worker. Panning only asks for the new tiles at the edges, and coarser
+// tiles stand in until finer ones arrive, so a gesture never waits.
 const tiles = new Map();
 let tileClock = 0;
+let tilesInFlight = 0;
+const MAX_IN_FLIGHT = 3;
 function tileZ(k) {
   return Math.max(-1, Math.ceil(2 * Math.log2(k / base) - 0.05));
 }
@@ -293,33 +292,62 @@ function markStale(test) {
   for (const tile of tiles.values()) if (test(tile)) tile.stale = true;
   requestDraw();
 }
-function evictTiles() {
-  if (tiles.size < 200) return;
-  const list = [...tiles.values()]
-    .filter((t) => t.z > 0 && t.used < tileClock)
-    .sort((a, b) => a.used - b.used);
-  for (const t of list.slice(0, tiles.size - 150)) tiles.delete(t.key);
+function dropTile(tile) {
+  tiles.delete(tile.key);
+  tile.image?.close?.();
 }
-function renderTile(z, tx, ty) {
+function clearTiles() {
+  for (const tile of [...tiles.values()]) dropTile(tile);
+}
+function evictTiles() {
+  if (tiles.size < 220) return;
+  const list = [...tiles.values()]
+    .filter((t) => t.z > 0 && t.used < tileClock && !t.pending)
+    .sort((a, b) => a.used - b.used);
+  for (const t of list.slice(0, tiles.size - 160)) dropTile(t);
+}
+function requestTile(z, tx, ty) {
   const key = tileKey(z, tx, ty);
   let tile = tiles.get(key);
-  const px = Math.round(TILE * ratio);
   if (!tile) {
-    const c = document.createElement("canvas");
-    c.width = c.height = px;
-    tile = { key, z, tx, ty, canvas: c };
+    const ts = tileScale(z);
+    const size = TILE / ts;
+    tile = {
+      key,
+      z,
+      tx,
+      ty,
+      ver: 0,
+      bounds: [tx * size, ty * size, (tx + 1) * size, (ty + 1) * size],
+    };
     tiles.set(key, tile);
   }
   tile.stale = false;
-  tile.ready = true;
-  tile.used = tileClock;
-  const ts = tileScale(z);
-  const size = TILE / ts;
-  tile.bounds = [tx * size, ty * size, (tx + 1) * size, (ty + 1) * size];
-  printMap(tile.canvas.getContext("2d"), ts, tile.bounds, px);
-  return tile;
+  tile.pending = true;
+  tile.ver++;
+  tilesInFlight++;
+  toPrinter({
+    type: "tile",
+    key,
+    ver: tile.ver,
+    ts: tileScale(z),
+    detail: tileScale(z) / base,
+    box: tile.bounds,
+    px: Math.round(TILE * ratio),
+  });
 }
-function drawTiles(budget) {
+function tileArrived({ key, image }) {
+  tilesInFlight = Math.max(0, tilesInFlight - 1);
+  const tile = tiles.get(key);
+  if (!tile) return image?.close?.();
+  tile.pending = false;
+  tile.image?.close?.();
+  tile.image = image;
+  tile.ready = true;
+  stats.tiles++;
+  requestDraw();
+}
+function drawTiles() {
   tileClock++;
   const k = transform.k;
   const z = tileZ(k);
@@ -332,44 +360,41 @@ function drawTiles(budget) {
     x1 = Math.min(Math.floor((MAP[0] + edge) / size), Math.floor(mx1 / size));
   const y0 = Math.max(Math.floor(-edge / size), Math.floor(my0 / size)),
     y1 = Math.min(Math.floor((MAP[1] + edge) / size), Math.floor(my1 / size));
-  const want = [];
-  const cx = (mx0 + mx1) / 2,
-    cy = (my0 + my1) / 2;
-  for (let ty = y0; ty <= y1; ty++)
-    for (let tx = x0; tx <= x1; tx++) {
-      const t = tiles.get(tileKey(z, tx, ty));
-      if (!t || t.stale)
-        want.push([
-          (t ? 1e6 : 0) +
-            Math.hypot((tx + 0.5) * size - cx, (ty + 0.5) * size - cy),
-          tx,
-          ty,
-        ]);
+  if (printerReady && tilesInFlight < MAX_IN_FLIGHT) {
+    const want = [];
+    const cx = (mx0 + mx1) / 2,
+      cy = (my0 + my1) / 2;
+    for (let ty = y0; ty <= y1; ty++)
+      for (let tx = x0; tx <= x1; tx++) {
+        const t = tiles.get(tileKey(z, tx, ty));
+        if (!t || (t.stale && !t.pending))
+          want.push([
+            (t?.ready ? 1e6 : 0) +
+              Math.hypot((tx + 0.5) * size - cx, (ty + 0.5) * size - cy),
+            tx,
+            ty,
+          ]);
+      }
+    want.sort((a, b) => a[0] - b[0]);
+    for (const [, tx, ty] of want) {
+      if (tilesInFlight >= MAX_IN_FLIGHT) break;
+      requestTile(z, tx, ty);
     }
-  want.sort((a, b) => a[0] - b[0]);
-  const start = performance.now();
-  let printed = 0;
-  for (const [, tx, ty] of want) {
-    if (printed && performance.now() - start > budget) break;
-    renderTile(z, tx, ty);
-    printed++;
   }
-  if (printed < want.length) requestDraw();
-  stats.tiles += printed;
 
   const snap = (v) => Math.round(v * ratio) / ratio;
-  const blit = (img, sx, sy, sw, sh, mx0, my0, mx1, my1) => {
-    const dx = snap(transform.x + mx0 * k),
-      dy = snap(transform.y + my0 * k);
-    const ex = snap(transform.x + mx1 * k),
-      ey = snap(transform.y + my1 * k);
+  const blit = (img, sx, sy, sw, sh, a, b, c, d) => {
+    const dx = snap(transform.x + a * k),
+      dy = snap(transform.y + b * k);
+    const ex = snap(transform.x + c * k),
+      ey = snap(transform.y + d * k);
     ctx.drawImage(img, sx, sy, sw, sh, dx, dy, ex - dx, ey - dy);
   };
   const place = (tile) => {
     const [a, b, c, d] = tile.bounds;
-    const px = tile.canvas.width;
-    blit(tile.canvas, 0, 0, px, px, a, b, c, d);
+    blit(tile.image, 0, 0, tile.image.width, tile.image.height, a, b, c, d);
   };
+  let missing = false;
   for (let ty = y0; ty <= y1; ty++)
     for (let tx = x0; tx <= x1; tx++) {
       const tile = tiles.get(tileKey(z, tx, ty));
@@ -378,19 +403,19 @@ function drawTiles(budget) {
         place(tile);
         continue;
       }
+      missing = true;
       // Stand-ins: a coarser ancestor first, then finer children.
       let drawn = false;
       for (let pz = z - 1; pz >= Math.max(-1, z - 10) && !drawn; pz--) {
-        const pts = tileScale(pz),
-          psize = TILE / pts;
+        const psize = TILE / tileScale(pz);
         const ptx = Math.floor(((tx + 0.5) * size) / psize),
           pty = Math.floor(((ty + 0.5) * size) / psize);
         const parent = tiles.get(tileKey(pz, ptx, pty));
         if (!parent?.ready) continue;
         parent.used = tileClock;
-        const unit = parent.canvas.width / psize;
+        const unit = parent.image.width / psize;
         blit(
-          parent.canvas,
+          parent.image,
           (tx * size - ptx * psize) * unit,
           (ty * size - pty * psize) * unit,
           size * unit,
@@ -412,249 +437,88 @@ function drawTiles(budget) {
             }
         }
     }
+  if (missing) requestDraw();
   evictTiles();
 }
 
-/* ---------- printing ---------- */
-function ramp(v, a, b) {
-  return Math.max(0, Math.min(1, (v - a) / (b - a)));
+/* ---------- printer ---------- */
+let printerReady = false;
+let toPrinter;
+function startPrinter(styles) {
+  const local = () => {
+    // No OffscreenCanvas: print on the page, one tile per task.
+    const handle = createPrinter(
+      (message) => setTimeout(() => fromPrinter(message)),
+      false,
+    );
+    toPrinter = (message) => setTimeout(() => handle(message));
+  };
+  let worker;
+  try {
+    worker = new Worker("printer-worker.js");
+  } catch {}
+  if (worker) {
+    toPrinter = (message, transfer) => worker.postMessage(message, transfer || []);
+    worker.onmessage = ({ data }) => {
+      if (data.type !== "unsupported") return fromPrinter(data);
+      worker.terminate();
+      local();
+      sendInit(styles);
+    };
+  } else local();
+  sendInit(styles);
 }
-function overlaps(b, box, pad = 0) {
-  return (
-    b[1][0] >= box[0] - pad &&
-    b[0][0] <= box[2] + pad &&
-    b[1][1] >= box[1] - pad &&
-    b[0][1] <= box[3] + pad
-  );
+async function sendInit(styles) {
+  let paper = stock;
+  try {
+    paper = await createImageBitmap(stock);
+  } catch {}
+  toPrinter({ type: "init", styles, paper }, paper instanceof ImageBitmap ? [paper] : []);
+  if (relief) sendRelief(relief);
 }
-const grid = new Path2D(path(d3.geoGraticule().step([15, 15])()));
-const fineGrid = new Path2D(path(d3.geoGraticule().step([5, 5])()));
-function printMap(pen, ts, box, px) {
-  const t0 = performance.now();
-  const detail = ts / base;
-  const r = px / TILE;
-  pen.setTransform(1, 0, 0, 1, 0, 0);
-  pen.clearRect(0, 0, px, px);
-  pen.setTransform(r * ts, 0, 0, r * ts, -box[0] * ts * r, -box[1] * ts * r);
-  const u = 1 / ts; // one css pixel in map units
-  const pad = 30 * u;
-  const shown = countries.filter((c) => overlaps(c.bounds, box, pad));
-  const hi = detail >= 2.8;
-  const land = (c) => (hi && c.hi ? c.hi.land : c.shape);
-  pen.lineJoin = pen.lineCap = "round";
-
-  // Rhumb lines and wind roses belong to the open sea at world scale.
-  const roseAlpha = 1 - ramp(detail, 2, 3.6);
-  if (roseAlpha > 0) {
-    pen.save();
-    pen.globalAlpha = roseAlpha;
-    pen.beginPath();
-    pen.rect(0, 0, MAP[0], MAP[1]);
-    pen.clip();
-    for (const [lon, lat, size] of roses) {
-      const [x, y] = projection([lon, lat]);
-      pen.lineWidth = 0.5 * u;
-      for (let i = 0; i < 32; i++) {
-        const a = (i * Math.PI) / 16;
-        pen.strokeStyle =
-          i % 4 === 0 ? "#3c342860" : i % 2 ? "#8d3b2a33" : "#3f6b4a3a";
-        pen.beginPath();
-        pen.moveTo(x + Math.cos(a) * size * 0.95, y + Math.sin(a) * size * 0.95);
-        pen.lineTo(x + Math.cos(a) * 1200, y + Math.sin(a) * 1200);
-        pen.stroke();
-      }
-      drawRose(pen, x, y, size, u);
-    }
-    pen.restore();
-  }
-
-  // Water lining: ripples printed parallel to every coast, like engraved charts.
-  const coastPaths = [];
-  for (const c of shown) {
-    const p = hi && c.hi ? c.hi.land : c.coast;
-    if (p) coastPaths.push(p);
-  }
-  if (coastPaths.length) {
-    const rings = [2.6, 5.4, 8.6, 12.4, 17];
-    if (scratch.width !== px) scratch.width = scratch.height = px;
-    const sc = scratchCtx;
-    sc.setTransform(1, 0, 0, 1, 0, 0);
-    sc.clearRect(0, 0, px, px);
-    sc.setTransform(pen.getTransform());
-    sc.lineJoin = sc.lineCap = "round";
-    for (let i = rings.length - 1; i >= 0; i--) {
-      const w = rings[i] * 2 * u;
-      sc.globalAlpha = 0.55 - i * 0.09;
-      sc.strokeStyle = "#3f6366";
-      sc.lineWidth = w;
-      for (const p of coastPaths) sc.stroke(p);
-      sc.globalAlpha = 1;
-      sc.globalCompositeOperation = "destination-out";
-      sc.lineWidth = w - 0.9 * u;
-      for (const p of coastPaths) sc.stroke(p);
-      sc.globalCompositeOperation = "source-over";
-    }
-    // A calm, lighter band right along the shore.
-    sc.globalCompositeOperation = "destination-over";
-    sc.strokeStyle = "#c9d8cf";
-    sc.lineWidth = rings[rings.length - 1] * 2 * u;
-    sc.globalAlpha = 0.55;
-    for (const p of coastPaths) sc.stroke(p);
-    sc.globalAlpha = 1;
-    sc.globalCompositeOperation = "source-over";
-    pen.save();
-    pen.setTransform(1, 0, 0, 1, 0, 0);
-    pen.drawImage(scratch, 0, 0);
-    pen.restore();
-  }
-
-  // Land in parchment, tinted faintly with each country's colour.
-  for (const c of shown) {
-    pen.fillStyle = c.fill;
-    pen.fill(land(c));
-  }
-  // Border washes: a band of colour laid inside each frontier.
-  for (const c of shown) {
-    const [[a, b], [cc, d]] = c.bounds;
-    if ((cc - a) * ts < 4 && (d - b) * ts < 4) continue;
-    const shape = land(c);
-    pen.save();
-    pen.clip(shape);
-    pen.strokeStyle = c.color;
-    pen.globalAlpha = 0.2;
-    pen.lineWidth = 24 * u;
-    pen.stroke(shape);
-    pen.globalAlpha = 0.45;
-    pen.lineWidth = 9 * u;
-    pen.stroke(shape);
-    pen.restore();
-  }
-  if (relief && detail < 20) {
-    pen.save();
-    pen.globalCompositeOperation = "source-atop";
-    pen.globalAlpha = 1 - ramp(detail, 5, 20);
-    pen.drawImage(relief, 0, 0, MAP[0], MAP[1]);
-    pen.restore();
-  }
-
-  // Lakes and rivers.
-  const water = detail >= 5.6 && hydroDetail ? hydroDetail : hydro;
-  if (water) {
-    pen.fillStyle = "#bccdc4";
-    pen.strokeStyle = "#4d6d6f";
-    pen.lineWidth = 0.7 * u;
-    for (const lake of water.lakes) {
-      if (lake.area * ts * ts < 14 || !overlaps(lake.bounds, box, pad)) continue;
-      pen.fill(lake.shape);
-      pen.stroke(lake.shape);
-    }
-    const maxRank =
-      detail < 1.4 ? 3 : detail < 2.8 ? 5 : detail < 5.6 ? 7 : detail < 11 ? 9 : 12;
-    pen.strokeStyle = "#4f7380";
-    pen.globalAlpha = 0.8;
-    for (const river of water.rivers) {
-      if (river.rank > maxRank || !overlaps(river.bounds, box, pad)) continue;
-      pen.lineWidth =
-        Math.max(0.5, 1.6 - river.rank * 0.12) * u * Math.min(1.7, Math.pow(detail, 0.14));
-      pen.stroke(river.shape);
-    }
-    pen.globalAlpha = 1;
-  }
-
-  // Paper grain over the land (the sea gets its grain in the shader).
-  pen.save();
-  pen.globalCompositeOperation = "source-atop";
-  const g = Math.pow(ts / base, 0.16) / ts;
-  pen.scale(g, g);
-  pen.globalAlpha = 0.9;
-  pen.fillStyle = paperPattern;
-  pen.fillRect(box[0] / g, box[1] / g, (box[2] - box[0]) / g, (box[3] - box[1]) / g);
-  pen.restore();
-
-  // Provinces and states, dashed like surveyed boundaries.
-  const provinceAlpha = ramp(detail, 2.6, 4);
-  if (provinceAlpha > 0) {
-    pen.save();
-    pen.globalAlpha = provinceAlpha * 0.85;
-    pen.strokeStyle = "#6e5b44";
-    pen.lineWidth = 0.7 * u;
-    pen.setLineDash([3.4 * u, 1.8 * u, 0.6 * u, 1.8 * u]);
-    let usDone = false;
-    for (const c of shown)
-      if (c.hi?.mesh) {
-        pen.stroke(c.hi.mesh);
-        if (c.key === "united-states-of-america") usDone = true;
-      }
-    if (!usDone)
-      for (const st of states) if (overlaps(st.bounds, box, pad)) pen.stroke(st.shape);
-    pen.restore();
-  }
-
-  // Frontiers and coasts in sepia ink.
-  pen.strokeStyle = "#5c4a35";
-  pen.lineWidth = 0.75 * u;
-  for (const c of shown) pen.stroke(land(c));
-  pen.strokeStyle = "#3a2f23";
-  pen.lineWidth = 1.2 * u;
-  for (const p of coastPaths) pen.stroke(p);
-
-  // Graticule, very faint.
-  pen.strokeStyle = "#3d3b302e";
-  pen.lineWidth = 0.6 * u;
-  pen.stroke(detail < 6 ? grid : fineGrid);
-
-  printFrame(pen, u, box);
-  stats.print = performance.now() - t0;
+async function sendRelief(image) {
+  let bitmap = image;
+  try {
+    bitmap = await createImageBitmap(image);
+  } catch {}
+  toPrinter({ type: "relief", bitmap }, bitmap instanceof ImageBitmap ? [bitmap] : []);
+  markStale(() => true);
 }
-
-// The neatline: a double rule with alternating degree bars, numbers and a title.
-function printFrame(pen, u, box) {
-  if (box[0] > 2 && box[1] > 2 && box[2] < MAP[0] - 2 && box[3] < MAP[1] - 2)
-    return;
-  const o = 7;
-  pen.save();
-  pen.strokeStyle = pen.fillStyle = "#3a2e22";
-  pen.lineWidth = Math.max(0.3, 0.6 * u);
-  pen.strokeRect(0, 0, MAP[0], MAP[1]);
-  pen.lineWidth = 1.2;
-  pen.strokeRect(-o, -o, MAP[0] + 2 * o, MAP[1] + 2 * o);
-  pen.lineWidth = Math.max(0.25, 0.4 * u);
-  pen.strokeRect(-o + 2.4, -o + 2.4, MAP[0] + 2 * o - 4.8, MAP[1] + 2 * o - 4.8);
-  const deg = MAP[0] / 360;
-  for (let lon = -180; lon < 180; lon += 10) {
-    if (((lon + 180) / 10) % 2) continue;
-    const x = (lon + 180) * deg;
-    pen.fillRect(x, -o + 2.4, 10 * deg, o - 2.4);
-    pen.fillRect(x, MAP[1], 10 * deg, o - 2.4);
+function fromPrinter(data) {
+  switch (data.type) {
+    case "ready":
+      printerReady = true;
+      requestDraw();
+      break;
+    case "distance":
+      sea?.setDistance(data.data, data.width, data.height, data.range);
+      requestDraw();
+      break;
+    case "tile":
+      tileArrived(data);
+      break;
+    case "country":
+      countryArrived(data.result);
+      break;
+    case "hydro":
+      hydroDetail = {
+        rivers: data.result.rivers.map((v) => ({ ...v, shape: new Path2D(v.d) })),
+        lakes: data.result.lakes.map((v) => ({ ...v, shape: new Path2D(v.d) })),
+      };
+      detailInFlight = Math.max(0, detailInFlight - 1);
+      markStale((t) => tileScale(t.z) / base >= 5.6);
+      break;
+    case "error":
+      console.warn("Printer:", data.of, data.key || "", data.error);
+      if (data.of === "tile") {
+        tilesInFlight = Math.max(0, tilesInFlight - 1);
+        const tile = tiles.get(data.key);
+        if (tile) tile.pending = false;
+      } else if (data.of === "country" || data.of === "hydro")
+        detailInFlight = Math.max(0, detailInFlight - 1);
+      requestDraw();
+      break;
   }
-  for (let lat = 90; lat > -90; lat -= 10) {
-    if (((90 - lat) / 10) % 2) continue;
-    const y = (90 - lat) * deg;
-    pen.fillRect(-o + 2.4, y, o - 2.4, 10 * deg);
-    pen.fillRect(MAP[0], y, o - 2.4, 10 * deg);
-  }
-  pen.textAlign = "center";
-  pen.textBaseline = "middle";
-  pen.font = "5.5px FellSC, Georgia, serif";
-  for (let lon = -150; lon <= 150; lon += 30) {
-    const x = (lon + 180) * deg;
-    const label = Math.abs(lon) + "°" + (lon ? (lon < 0 ? "W" : "E") : "");
-    pen.fillText(label, x, -o - 4.5);
-    pen.fillText(label, x, MAP[1] + o + 4.5);
-  }
-  for (let lat = -60; lat <= 60; lat += 30) {
-    const y = (90 - lat) * deg;
-    const label = Math.abs(lat) + "°" + (lat ? (lat < 0 ? "S" : "N") : "");
-    pen.fillText(label, -o - 9, y);
-    pen.fillText(label, MAP[0] + o + 9, y);
-  }
-  pen.font = "10px FellSC, Georgia, serif";
-  if ("letterSpacing" in pen) pen.letterSpacing = "3px";
-  pen.fillText("A NEW AND ACCURATE MAP OF THE WORLD", MAP[0] / 2, -o - 14);
-  pen.font = "italic 6px Fell, Georgia, serif";
-  if ("letterSpacing" in pen) pen.letterSpacing = "1px";
-  pen.fillText("Drawn from the latest surveys", MAP[0] / 2, MAP[1] + o + 13);
-  pen.restore();
 }
 
 /* ---------- labels ---------- */
@@ -723,6 +587,7 @@ function drawLabels() {
     return true;
   }
   const at = (p) => transform.apply(p);
+  drawFrameText(fits);
 
   // Countries first, so the big names hold their place.
   for (const c of countries) {
@@ -835,6 +700,48 @@ function drawLabels() {
       );
     }
   if (spacing) ctx.letterSpacing = "0px";
+}
+// Degree numbers and the title in the sheet's margin, engraved at map scale.
+function drawFrameText(fits) {
+  const { x, y, k } = transform;
+  const o = 7;
+  if (x - (SHEET_PAD + 4) * k > width || y - (SHEET_PAD + 4) * k > height) return;
+  if (x + (MAP[0] + SHEET_PAD) * k < 0 || y + (MAP[1] + SHEET_PAD) * k < 0) return;
+  const deg = MAP[0] / 360;
+  const small = Math.min(22, 5.6 * k);
+  ctx.save();
+  ctx.fillStyle = "#3a2e22";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  if (small >= 6) {
+    ctx.font = small.toFixed(1) + "px FellSC, Georgia, serif";
+    for (let lon = -150; lon <= 150; lon += 30) {
+      const label = Math.abs(lon) + "°" + (lon ? (lon < 0 ? "W" : "E") : "");
+      const sx = x + (lon + 180) * deg * k;
+      ctx.fillText(label, sx, y + (-o - 4.6) * k);
+      ctx.fillText(label, sx, y + (MAP[1] + o + 4.6) * k);
+    }
+    for (let lat = -60; lat <= 60; lat += 30) {
+      const label = Math.abs(lat) + "°" + (lat ? (lat < 0 ? "S" : "N") : "");
+      const sy = y + (90 - lat) * deg * k;
+      ctx.fillText(label, x + (-o - 9) * k, sy);
+      ctx.fillText(label, x + (MAP[0] + o + 9) * k, sy);
+    }
+  }
+  const title = Math.min(44, 10.5 * k);
+  const ty = y + (-o - 14) * k;
+  if (title >= 8 && ty > 0) {
+    ctx.font = title.toFixed(1) + "px FellSC, Georgia, serif";
+    if (spacing) ctx.letterSpacing = (title * 0.3).toFixed(1) + "px";
+    ctx.fillText("A NEW AND ACCURATE MAP OF THE WORLD", x + (MAP[0] / 2) * k, ty);
+    const w = ctx.measureText("A NEW AND ACCURATE MAP OF THE WORLD").width;
+    fits(x + (MAP[0] / 2) * k - w / 2, ty - title, x + (MAP[0] / 2) * k + w / 2, ty + title);
+    ctx.font = "italic " + (title * 0.58).toFixed(1) + "px Fell, Georgia, serif";
+    if (spacing) ctx.letterSpacing = (title * 0.08).toFixed(1) + "px";
+    ctx.fillText("Drawn from the latest surveys", x + (MAP[0] / 2) * k, y + (MAP[1] + o + 13.5) * k);
+    if (spacing) ctx.letterSpacing = "0px";
+  }
+  ctx.restore();
 }
 function townMark(x, y, kind, pop) {
   ctx.lineWidth = 1.1;
@@ -1179,7 +1086,7 @@ function frame(now) {
     const t0 = performance.now();
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    drawTiles(moved ? 7 : 14);
+    drawTiles();
     drawLabels();
     stats.draw = performance.now() - t0;
     updateFolds();
@@ -1204,7 +1111,7 @@ function frame(now) {
       stats.fps = Math.round((stats.frames * 1000) / (now - stats.last));
       stats.frames = 0;
       stats.last = now;
-      $("debug").textContent = `${stats.fps} fps · frame ${stats.draw.toFixed(1)}ms · tile ${stats.print.toFixed(1)}ms · ${tiles.size} tiles · ${stats.tiles} printed`;
+      $("debug").textContent = `${stats.fps} fps · frame ${stats.draw.toFixed(1)}ms · ${tiles.size} tiles · ${stats.tiles} printed · ${tilesInFlight} printing`;
     }
   }
 }
@@ -1221,22 +1128,10 @@ function updateFolds() {
 }
 
 /* ---------- detail loading ---------- */
-const worker = new Worker("detail-worker.js");
 const requested = new Set();
-let inFlight = 0;
-worker.onmessage = ({ data }) => {
-  inFlight = Math.max(0, inFlight - 1);
-  requestDraw();
-  if (!data.ok) return console.warn("Detail failed", data.key, data.error);
-  const r = data.result;
-  if (data.kind === "hydro") {
-    hydroDetail = {
-      rivers: r.rivers.map((v) => ({ ...v, shape: new Path2D(v.d) })),
-      lakes: r.lakes.map((v) => ({ ...v, shape: new Path2D(v.d) })),
-    };
-    markStale((t) => tileScale(t.z) / base >= 5.6);
-    return;
-  }
+let detailInFlight = 0;
+function countryArrived(r) {
+  detailInFlight = Math.max(0, detailInFlight - 1);
   const c = countries.find((c) => c.key === r.key);
   if (!c) return;
   c.hi = {
@@ -1253,13 +1148,14 @@ worker.onmessage = ({ data }) => {
   markStale(
     (tile) =>
       tileScale(tile.z) / base >= 2.6 &&
-      tile.bounds &&
       tile.bounds[2] >= l - 20 &&
       tile.bounds[0] <= rr + 20 &&
       tile.bounds[3] >= t - 20 &&
       tile.bounds[1] <= b + 20,
   );
-};
+  if (c.key === "united-states-of-america")
+    markStale((tile) => tileScale(tile.z) / base >= 2.6);
+}
 function cityThreshold(v) {
   const t = Math.pow(2, v.minZoom - 3.1);
   if (v.kind === 2) return Math.max(2.2, Math.min(t, 3.4));
@@ -1268,11 +1164,11 @@ function cityThreshold(v) {
 }
 function requestDetail() {
   const detail = transform.k / base;
-  if (detail < 2) return;
+  if (detail < 2 || !printerReady) return;
   if (detail >= 5 && !requested.has("hydro")) {
     requested.add("hydro");
-    inFlight++;
-    worker.postMessage({ kind: "hydro", key: "hydro-detail" });
+    detailInFlight++;
+    toPrinter({ type: "hydro", key: "hydro-detail" });
   }
   const view = [];
   for (const c of countries) {
@@ -1284,10 +1180,10 @@ function requestDetail() {
   }
   view.sort((a, b) => b[0] - a[0]);
   for (const [, c] of view) {
-    if (inFlight >= 4) break;
+    if (detailInFlight >= 3) break;
     requested.add(c.key);
-    inFlight++;
-    worker.postMessage({ kind: "country", key: c.key });
+    detailInFlight++;
+    toPrinter({ type: "country", key: c.key });
   }
 }
 
@@ -1437,10 +1333,6 @@ async function start() {
     name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   countries.forEach((c, i) => {
     c.key = slug(c.name);
-    const coast = path(
-      topojson.mesh(world, world.objects.countries, (a, b) => a === b && a === geometries[i]),
-    );
-    c.coast = coast ? new Path2D(coast) : null;
     const used = new Set(adjacent[i].map((j) => countries[j].color));
     c.color =
       palette
@@ -1481,6 +1373,9 @@ async function start() {
     }
     c.threshold = Math.min(6, Math.max(0.2, (row?.[3] || 4) * 0.53 - 0.55));
   });
+  startPrinter(
+    Object.fromEntries(countries.map((c) => [c.key, { color: c.color, fill: c.fill }])),
+  );
   countries.sort((a, b) => a.threshold - b.threshold);
   states = topojson.feature(us, us.objects.states).features.map(makeItem);
   cities = data.cities.map(([name, coord, capital, pop]) => ({
@@ -1610,12 +1505,11 @@ async function start() {
   };
   resize();
   new ResizeObserver(resize).observe(canvas);
-  drawTiles(2000);
   requestAnimationFrame(frame);
   loadRelief()
     .then((image) => {
       relief = image;
-      markStale(() => true);
+      if (toPrinter) sendRelief(image);
     })
     .catch(() => {});
   if (debug) $("debug").hidden = false;
