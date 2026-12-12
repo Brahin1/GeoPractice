@@ -794,54 +794,47 @@ body:has(#mapPage > .creases) {
 }
 #scalebar {
   position: absolute;
-  left: 18px;
-  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 48px);
-  display: grid;
-  grid-template-columns: auto auto;
-  justify-content: start;
-  column-gap: 0;
+  left: 16px;
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 50px);
+  width: var(--w, 120px);
+  padding: 7px 18px 6px;
+  box-sizing: content-box;
+  background: #f1e5c8e6;
+  border: 1px solid #6b5338;
+  box-shadow: 0 1px 0 #fff8e6 inset, 0 3px 10px #2a1c1033;
   pointer-events: none;
   color: #2f2418;
-  font:
-    12px/1 Fell,
-    Georgia,
-    serif;
-  text-shadow:
-    0 0 3px #f1e5c8,
-    0 0 3px #f1e5c8;
+  font: 12px/1 Fell, Georgia, serif;
+  transition: width 0.25s ease;
 }
 #scalebar i {
-  grid-column: 1 / span 2;
   display: block;
-  width: var(--w, 120px);
-  height: 7px;
+  width: 100%;
+  height: 6px;
   border: 1px solid #2f2418;
-  background:
-    repeating-linear-gradient(
-      90deg,
-      #2f2418 0 25%,
-      #f1e5c8 25% 50%
-    );
-  box-shadow: 0 0 0 2px #f1e5c8aa;
-  transition: width 0.25s ease-out;
+  box-sizing: border-box;
+  background: repeating-linear-gradient(90deg, #2f2418 0 25%, #f1e5c8 25% 50%);
+}
+#scalebar span,
+#scalebar b {
+  position: absolute;
+  top: 17px;
+  font-weight: normal;
+  transform: translateX(-50%);
 }
 #scalebar span {
-  margin-top: 4px;
+  left: 18px;
 }
 #scalebar b {
-  margin-top: 4px;
-  font-weight: normal;
-  justify-self: end;
-  position: relative;
-  left: calc(var(--w, 120px) - 100% - 8px);
+  left: calc(18px + var(--w, 120px));
+  white-space: nowrap;
 }
 #scalebar em {
-  grid-column: 1 / span 2;
-  font-size: 10px;
-  margin-top: 3px;
-  font-family: FellSC, Georgia, serif;
-  font-style: normal;
-  letter-spacing: 1.2px;
+  display: block;
+  margin-top: 17px;
+  text-align: center;
+  font: 9.5px/1 FellSC, Georgia, serif;
+  letter-spacing: 1.4px;
 }
 
 /* A ribbon cartouche that names the country you have flown into. */

@@ -597,7 +597,7 @@ function drawLabels() {
   // Countries first, so the big names hold their place.
   for (const c of countries) {
     if (target && c === target) continue;
-    const alpha = ramp(detail, c.threshold - 0.25, c.threshold + 0.15);
+    const alpha = ramp(detail, c.threshold - 0.35, c.threshold);
     if (alpha <= 0 || !overlapsView(c.bounds)) continue;
     const [[l, t], [r, b]] = c.bounds;
     const span = Math.max(r - l, b - t) * k;
