@@ -1,6 +1,6 @@
 # Field Atlas
 
-A browser-based world atlas for desktop and mobile, drawn like an 18th-century engraved map. The whole world fits on one sheet; zooming in brings out provinces, finer coastlines, rivers, lakes and towns. Search for a country, or use Practice to find one on the map.
+A browser-based world atlas for desktop and mobile, drawn like an 18th-century engraved map. The whole world fits on one sheet; zooming in brings out provinces, finer coastlines, rivers, lakes and towns. Search for any country, state, city, lake or river, or use Practice to find a country on the map.
 
 ## Local development
 
@@ -15,6 +15,8 @@ Add `?debug` to the address to show the frame rate, tile counts and, when the an
 - `sea.js` draws the water in WebGL: engraved swell lines and slow ripples along the coasts, from a distance field the worker computes. Without WebGL the page falls back to a painted sea.
 - `paper-motion.js` and `art.js` make the paper effects: crumpling, the unrolling profile scroll, folds, the compass roses and ships.
 - Country detail (10m coastlines, provinces and cities) lives in `assets/detail/<country>.json` and is only fetched when you zoom toward that country.
+- `assets/places.json` is the search gazetteer: country names and aliases, plus Natural Earth's cities, states and provinces, lakes and rivers. It loads the first time you type in the search box.
+- Tuvalu is added to `assets/countries.json` from Natural Earth's 1:10m countries, since world-atlas at 1:50m leaves it out. Small island nations are marked with a ring when zoomed out.
 
 ## GitHub Pages
 
