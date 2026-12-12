@@ -1035,3 +1035,141 @@ body:has(#mapPage > .creases) {
     animation-timing-function: steps(1, end);
   }
 }
+
+/* Search: the atlas's own list of places, the same on a phone. */
+#mapPage #query {
+  width: 220px;
+}
+#clearQuery {
+  font-size: 22px;
+  line-height: 1;
+  padding: 0 4px;
+  color: #6d5235;
+}
+#results {
+  position: absolute;
+  top: calc(100% + 9px);
+  left: -3px;
+  width: min(360px, calc(100vw - 24px));
+  max-height: 60vh;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  border: 3px double #5c4630;
+  background:
+    var(--grain),
+    linear-gradient(#f6ecd4, #ecdcb8);
+  box-shadow:
+    0 10px 24px #1d120a60,
+    inset 0 0 16px #8a5d2c22;
+  color: var(--ink);
+  font-family: Fell, Georgia, serif;
+  z-index: 6;
+  animation: unroll 0.16s ease-out;
+}
+#results[hidden] {
+  display: none;
+}
+@keyframes unroll {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+#results li {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  column-gap: 9px;
+  align-items: center;
+  padding: 7px 12px 7px 10px;
+  cursor: pointer;
+  border-left: 3px solid transparent;
+}
+#results li + li {
+  border-top: 1px solid #c9b088a0;
+}
+#results li[aria-selected="true"] {
+  background: #e4d1a6;
+  border-left-color: #7d1f14;
+}
+#results li i {
+  grid-row: span 2;
+  font-style: normal;
+  text-align: center;
+  color: #7d5a36;
+  font-size: 15px;
+}
+#results li i::before {
+  content: "◇";
+}
+#results li[data-type="country"] i::before {
+  content: "❖";
+  color: #5c4630;
+}
+#results li[data-type="region"] i::before {
+  content: "▢";
+}
+#results li[data-type="city"] i::before {
+  content: "◉";
+  font-size: 11px;
+}
+#results li[data-type="capital"] i::before {
+  content: "★";
+  color: #8c2a16;
+}
+#results li[data-type="lake"] i::before,
+#results li[data-type="river"] i::before,
+#results li[data-type="ocean"] i::before {
+  content: "≈";
+  color: #3e6466;
+  font-size: 18px;
+}
+#results .name {
+  font-size: 17px;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#results .name b {
+  font-weight: normal;
+  color: #7d1f14;
+}
+#results small {
+  grid-column: 2;
+  font: italic 13px/1.25 Fell, Georgia, serif;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #6d5235;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#results .empty {
+  display: block;
+  padding: 10px 14px;
+  font-style: italic;
+  color: #6d5235;
+  cursor: default;
+}
+@media (max-width: 650px) {
+  #mapPage #query {
+    width: 100%;
+  }
+  #results {
+    left: -3px;
+    right: -3px;
+    width: auto;
+  }
+  #results li {
+    padding-block: 10px;
+  }
+}
+@media (hover: hover) {
+  #results li:hover {
+    background: #ead9b3;
+  }
+}

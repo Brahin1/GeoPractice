@@ -62,7 +62,7 @@ function createPrinter(send, inWorker) {
   const withShapes = (list) =>
     list.map((v) => ({ ...v, shape: new Path2D(v.d) }));
 
-  async function init({ styles, paper: tile }) {
+  async function init({ styles, paper: tile, distance = true }) {
     paper = tile;
     const [world, us, water] = await Promise.all(
       ["countries", "states", "hydro"].map((n) =>
@@ -101,8 +101,10 @@ function createPrinter(send, inWorker) {
     };
     grid = new Path2D(path(d3.geoGraticule().step([15, 15])()));
     fineGrid = new Path2D(path(d3.geoGraticule().step([5, 5])()));
-    const field = distanceField();
-    send({ type: "distance", ...field }, [field.data.buffer]);
+    if (distance) {
+      const field = distanceField();
+      send({ type: "distance", ...field }, [field.data.buffer]);
+    }
     send({ type: "ready" });
   }
 
@@ -324,22 +326,32 @@ function createPrinter(send, inWorker) {
     }
 
     // Provinces and states, dashed like surveyed boundaries.
-    const provinceAlpha = ramp(detail, 2.6, 4);
+    // A pale band under a dark dash-and-dot line, so a state or province
+    // edge reads clearly against the colour washes and the relief.
+    const provinceAlpha = ramp(detail, 2.4, 3.6);
     if (provinceAlpha > 0) {
+      const strokeAll = () => {
+        for (const c of shown) if (c.hi?.mesh) pen.stroke(c.hi.mesh);
+        if (!usDetail)
+          for (const st of states) if (overlaps(st.bounds, box, pad)) pen.stroke(st.shape);
+      };
+      const weight = Math.min(1.5, 0.95 + detail * 0.04);
       pen.save();
-      pen.globalAlpha = provinceAlpha * 0.85;
-      pen.strokeStyle = "#6e5b44";
-      pen.lineWidth = 0.7 * u;
-      pen.setLineDash([3.4 * u, 1.8 * u, 0.6 * u, 1.8 * u]);
-      for (const c of shown) if (c.hi?.mesh) pen.stroke(c.hi.mesh);
-      if (!usDetail)
-        for (const st of states) if (overlaps(st.bounds, box, pad)) pen.stroke(st.shape);
+      pen.globalAlpha = provinceAlpha * 0.55;
+      pen.strokeStyle = "#f8efd6";
+      pen.lineWidth = (weight + 1.8) * u;
+      strokeAll();
+      pen.globalAlpha = provinceAlpha * 0.95;
+      pen.strokeStyle = "#4a3824";
+      pen.lineWidth = weight * u;
+      pen.setLineDash([4.2 * u, 1.6 * u, 0.9 * u, 1.6 * u]);
+      strokeAll();
       pen.restore();
     }
 
     // Frontiers and coasts in sepia ink.
     pen.strokeStyle = "#5c4a35";
-    pen.lineWidth = 0.75 * u;
+    pen.lineWidth = (0.75 + 0.5 * ramp(detail, 2.4, 4)) * u;
     for (const c of shown) pen.stroke(land(c));
     pen.strokeStyle = "#3a2f23";
     // Thin at world scale, where island chains would clot into ink blots.
