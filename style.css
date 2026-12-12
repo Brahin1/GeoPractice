@@ -1040,6 +1040,10 @@ body:has(#mapPage > .creases) {
 #mapPage #query {
   width: 220px;
 }
+#mapPage #query:focus-visible {
+  outline: none;
+  box-shadow: inset 0 -2px 0 #8c2a16;
+}
 #clearQuery {
   font-size: 22px;
   line-height: 1;

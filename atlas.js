@@ -78,6 +78,16 @@ let width = 0,
 let countries, states, cities, hydro, hydroDetail, relief;
 let byArea = [],
   islandStates = [];
+// Shorter names for lettering on the map; profiles keep the full names.
+const MAP_NAMES = {
+  "United States of America": "United States",
+  "Democratic Republic of the Congo": "DR Congo",
+  "Republic of the Congo": "Congo",
+  "Central African Republic": "Central African Rep.",
+  "Bosnia and Herzegovina": "Bosnia",
+  "United Arab Emirates": "UAE",
+  "Dominican Republic": "Dominican Rep.",
+};
 let selected, target, hovered, hoveredRegion;
 let transform = d3.zoomIdentity;
 let needsDraw = false;
@@ -787,14 +797,14 @@ function drawLabels() {
       Math.min(30, 10.5 + Math.sqrt(detail) * 2.3 + (c.threshold < 0.5 ? 2 : 0)) * fit,
     );
     const track = size * 0.24;
-    const name = c.name.toUpperCase();
+    const name = c.short.toUpperCase();
     const font = size.toFixed(1) + "px " + countryFont;
     ctx.font = font;
     if (spacing) ctx.letterSpacing = track.toFixed(1) + "px";
     const tw = measure(font, track, name);
     const ratio = Math.max(w, h * 0.75) / tw;
     const need = Math.max(0.35, Math.min(0.9, 0.9 - 0.13 * Math.log2(detail)));
-    let alpha = ramp(ratio, need - 0.12, need);
+    let alpha = ramp(ratio, need - 0.06, need);
     if (isSmall) alpha = Math.max(ramp(ratio, 0.2, 0.32), ramp(detail, c.threshold - 0.35, c.threshold));
     if (alpha <= 0.02) return;
     const tryAt = ([px, py], primary) => {
@@ -859,6 +869,8 @@ function drawLabels() {
 
   // Ringed islands, with their names beside them once there is room.
   const ringed = [];
+  // Smaller rings at world scale, so island clusters don't run together.
+  const r = 4 + 2 * ramp(detail, 1, 1.8);
   for (const c of islandStates) {
     const a = ringAlpha(c);
     if (a <= 0.02) continue;
@@ -868,14 +880,14 @@ function drawLabels() {
     ctx.lineWidth = 1;
     ctx.strokeStyle = "#3a2b1c";
     ctx.beginPath();
-    ctx.arc(x, y, 6, 0, Math.PI * 2);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.stroke();
     ctx.lineWidth = 0.6;
     ctx.beginPath();
-    ctx.arc(x, y, 8.2, 0, Math.PI * 2);
+    ctx.arc(x, y, r + 2.2, 0, Math.PI * 2);
     ctx.stroke();
     ctx.globalAlpha = 1;
-    fits(x - 9, y - 9, x + 9, y + 9);
+    fits(x - r - 3, y - r - 3, x + r + 3, y + r + 3);
     ringed.push([c, x, y, a]);
   }
   const nameAlpha = ramp(detail, 1.15, 1.5);
@@ -885,10 +897,10 @@ function drawLabels() {
     const font = size.toFixed(1) + "px " + countryFont;
     ctx.font = font;
     if (spacing) ctx.letterSpacing = (size * 0.18).toFixed(1) + "px";
-    const tw = measure(font, size * 0.18, c.name.toUpperCase());
+    const tw = measure(font, size * 0.18, c.short.toUpperCase());
     if (
-      text(c.name.toUpperCase(), x + 12, y, size, countryFont, "#2a2016", "#f3e7cbd0", a * nameAlpha, size * 0.18, "left") ||
-      text(c.name.toUpperCase(), x - 12 - tw, y, size, countryFont, "#2a2016", "#f3e7cbd0", a * nameAlpha, size * 0.18, "left")
+      text(c.short.toUpperCase(), x + r + 6, y, size, countryFont, "#2a2016", "#f3e7cbd0", a * nameAlpha, size * 0.18, "left") ||
+      text(c.short.toUpperCase(), x - r - 6 - tw, y, size, countryFont, "#2a2016", "#f3e7cbd0", a * nameAlpha, size * 0.18, "left")
     )
       drawn.add(c.name);
   }
@@ -2112,7 +2124,11 @@ async function start() {
     const row =
       data.labels[c.profile.name] || data.labels[c.name] || byId.get(c.id);
     if (row) c.point = projection(row.slice(0, 2));
+    // Map lettering stays short: "United States", not the full style.
+    const original = c.name;
     c.name = c.profile.name;
+    c.short = MAP_NAMES[c.name] ||
+      (c.name.length > 14 && original.length < c.name.length ? original : c.name);
     // The main body of the country: where its name belongs.
     const geometry = topojson.feature(world, geometries[i]).geometry;
     const polygons = (
