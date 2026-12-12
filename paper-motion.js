@@ -78,14 +78,19 @@ function crumpleShape(amount, seed) {
     ][side];
     const a = Math.atan2(flat[1] - 0.5, flat[0] - 0.5);
     const lump =
-      0.3 + 0.1 * Math.sin(i * 2.7 + seed) + 0.06 * Math.sin(i * 5.3 + seed * 2);
+      0.3 + 0.045 * Math.sin(i * 2.7 + seed) + 0.025 * Math.sin(i * 5.3 + seed * 2);
     const ball = [0.5 + Math.cos(a) * lump, 0.5 + Math.sin(a) * lump * 1.05];
     // Each point starts moving at a slightly different moment.
-    const lag = (Math.sin(i * 12.9898 + seed) * 0.5 + 0.5) * 0.35;
+    // Neighbours move together, so the edge folds in waves, not spikes.
+    const lag =
+      (Math.sin((i / n) * Math.PI * 6 + seed) * 0.35 +
+        Math.sin((i / n) * Math.PI * 10 + seed * 1.7) * 0.15 +
+        0.5) *
+      0.24;
     const local = Math.max(0, Math.min(1, (amount - lag) / (1 - lag)));
     const e = local * local * (3 - 2 * local);
     // The edge pinches in and out on the way, so it wrinkles.
-    const wrinkle = Math.sin(local * Math.PI) * 0.05 * Math.sin(i * 3.1 + seed);
+    const wrinkle = Math.sin(local * Math.PI) * 0.035 * Math.sin(i * 3.1 + seed);
     const x = flat[0] + (ball[0] - flat[0]) * e + Math.cos(a) * wrinkle;
     const y = flat[1] + (ball[1] - flat[1]) * e + Math.sin(a) * wrinkle;
     points.push((x * 100).toFixed(2) + "% " + (y * 100).toFixed(2) + "%");
