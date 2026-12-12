@@ -1,10 +1,20 @@
-﻿# Field Atlas
+# Field Atlas
 
-A browser-based world atlas for desktop and mobile. Search for countries, zoom to see U.S. state boundaries and cities, or use Practice to find a country on the map.
+A browser-based world atlas for desktop and mobile, drawn like an 18th-century engraved map. The whole world fits on one sheet; zooming in brings out provinces, finer coastlines, rivers, lakes and towns. Search for a country, or use Practice to find one on the map.
 
 ## Local development
 
-Run `python -m http.server 8765` in this directory and open `http://localhost:8765/`. All map assets are served from this repository.
+Run `python -m http.server 8765` in this directory and open `http://localhost:8765/`. All map assets are served from this repository, and there is no build step.
+
+Add `?debug` to the address to show the frame rate, tile counts and, when the animated sea can't start, the reason.
+
+## How the map is drawn
+
+- `atlas.js` runs the page: camera, labels, selection, practice mode and loading.
+- `printer.js` prints the map into 384px tiles at half-octave zoom steps. `printer-worker.js` runs it in a Web Worker, so panning never waits for printing.
+- `sea.js` draws the water in WebGL: engraved swell lines and slow ripples along the coasts, from a distance field the worker computes. Without WebGL the page falls back to a painted sea.
+- `paper-motion.js` and `art.js` make the paper effects: crumpling, the unrolling profile scroll, folds, the compass roses and ships.
+- Country detail (10m coastlines, provinces and cities) lives in `assets/detail/<country>.json` and is only fetched when you zoom toward that country.
 
 ## GitHub Pages
 
@@ -12,7 +22,7 @@ Publish the repository on GitHub. Under Settings → Pages, select **Deploy from
 
 ## Map sources
 
-Country boundaries come from world-atlas 2.0.2, derived from Natural Earth. Country label positions and populated places come from Natural Earth 5.1.2 at 1:50m. State boundaries come from us-atlas 3.0.1, derived from the U.S. Census Bureau. D3 7.9.0 and topojson-client 3.1.0 are bundled with their licenses in assets.
+Country boundaries come from world-atlas 2.0.2, derived from Natural Earth. Country label positions and populated places come from Natural Earth 5.1.2 at 1:50m. The zoomed-in detail uses Natural Earth's 1:10m admin-0 countries, admin-1 states and provinces, populated places, rivers and lakes. Natural Earth is in the public domain. The IM Fell typefaces in `assets/fonts` are by Igino Marini and are licensed under the SIL Open Font License. State boundaries come from us-atlas 3.0.1, derived from the U.S. Census Bureau. D3 7.9.0 and topojson-client 3.1.0 are bundled with their licenses in assets.
 
 ## Country profiles and map artwork
 

@@ -1,22 +1,45 @@
 const $ = (id) => document.getElementById(id);
+const MAP = [960, 480];
+const SHEET_PAD = 28;
+const TILE = 384;
 const canvas = $("map");
-const ctx = canvas.getContext("2d");
+const tileCtx = canvas.getContext("2d");
+// Lettering goes on its own sheet above the selection outline, so a red
+// border never crosses a name. Drawing code writes to ctx; the frame points
+// it at whichever sheet is being drawn.
+const labelCanvas = $("labels");
+const labelCtx = labelCanvas.getContext("2d");
+let ctx = tileCtx;
+const outline = $("outline");
+const border = outline.getContext("2d");
+const shipsCanvas = $("ships");
+const shipsCtx = shipsCanvas.getContext("2d");
+const foldLayer = $("folds");
 const hitContext = document.createElement("canvas").getContext("2d");
 const projection = d3
   .geoEquirectangular()
   .scale(960 / (2 * Math.PI))
   .translate([480, 240]);
 const path = d3.geoPath(projection);
+const debug = new URLSearchParams(location.search).has("debug");
+if (debug)
+  addEventListener("error", (e) => {
+    const out = $("loadStatus");
+    if (out) out.textContent += " [" + e.message + " @" + (e.filename || "").split("/").pop() + ":" + e.lineno + "]";
+  });
+
+// Washes in the colours plates were tinted with after printing.
 const palette = [
-  "#dfa66d",
-  "#94b57b",
-  "#d8bf6e",
-  "#c78f88",
-  "#bf9cb4",
-  "#c59260",
-  "#b0c57e",
-  "#ddb292",
+  "#c97b68",
+  "#d5a64e",
+  "#8eab6f",
+  "#a487aa",
+  "#df925c",
+  "#b6ad57",
+  "#c98d99",
+  "#9a9cc4",
 ];
+const PARCHMENT = [241, 229, 199];
 const regions = [
   ["Africa", 19, 1, 70],
   ["Asia", 89, 39, 104],
@@ -26,307 +49,1211 @@ const regions = [
   ["Oceania", 145, -22, 66],
 ];
 const oceans = [
-  ["NORTH PACIFIC", -142, 22],
-  ["SOUTH PACIFIC", -117, -30],
-  ["NORTH ATLANTIC", -36, 32],
-  ["SOUTH ATLANTIC", -29, -27],
-  ["INDIAN OCEAN", 77, -25],
-  ["ARCTIC OCEAN", 78, 81],
+  ["NORTH PACIFIC OCEAN", -150, 24, 1.15],
+  ["SOUTH PACIFIC OCEAN", -122, -30, 1.15],
+  ["NORTH ATLANTIC OCEAN", -40, 32, 1],
+  ["SOUTH ATLANTIC OCEAN", -16, -24, 1],
+  ["INDIAN OCEAN", 78, -22, 1.05],
+  ["ARCTIC OCEAN", 40, 81, 0.8],
+  ["SOUTHERN OCEAN", 60, -60, 0.8],
+];
+const roses = [
+  [-30, -40, 24],
+  [-150, 8, 28],
+  [92, -38, 22],
 ];
 const politicalCache = new Map();
-let width, height, base, countries, states, cities, selected, target;
-const stock = paperStock();
-const waves = seaEngraving();
-const terrain = document.createElement("canvas");
-const ink = terrain.getContext("2d");
-let cachedView;
-const paper = ink.createPattern(stock, "repeat");
-const waterLines = ink.createPattern(waves, "repeat");
-function printTexture(pattern, k, pad) {
-  ink.save();
-  const scale = Math.pow(k, 0.16) / k;
-  ink.scale(scale, scale);
-  ink.fillStyle = pattern;
-  const [left, top] = transform.invert([-pad, -pad]);
-  ink.fillRect(
-    left / scale,
-    top / scale,
-    (width + 2 * pad) / (k * scale),
-    (height + 2 * pad) / (k * scale),
-  );
-  ink.restore();
-}
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-let relief;
+let width = 0,
+  height = 0,
+  ratio = 1,
+  base = 1;
+let countries, states, cities, hydro, hydroDetail, relief;
+let selected, target, hovered, hoveredRegion;
 let transform = d3.zoomIdentity;
-let pending = false;
+let needsDraw = false;
+let lastMotion = 0;
+let mapActive = false;
+
+/* ---------- art ---------- */
+const ramp = (v, a, b) => Math.max(0, Math.min(1, (v - a) / (b - a)));
+const stock = paperStock();
+let seaNote = "";
+const sea = (() => {
+  try {
+    const made = createSea($("sea"), stock);
+    if (!made) seaNote = " · no WebGL";
+    return made;
+  } catch (error) {
+    console.warn("Animated sea unavailable", error);
+    seaNote = ` · sea: ${String(error.message || error).slice(0, 160)}`;
+    return null;
+  }
+})();
+if (!sea) document.body.classList.add("no-webgl");
+const ship = shipSprite();
+foldLayer.style.backgroundImage = "url(" + foldPrint() + ")";
+foldLayer.style.width = MAP[0] + 2 * SHEET_PAD + "px";
+foldLayer.style.height = MAP[1] + 2 * SHEET_PAD + "px";
+
+/* ---------- camera ---------- */
+const samples = [];
+let inertia = null;
 const zoom = d3
   .zoom()
-  .scaleExtent([0.3, 180])
+  .filter(
+    (e) =>
+      e.type !== "wheel" &&
+      e.type !== "dblclick" &&
+      (!e.ctrlKey || e.type === "touchstart") &&
+      !e.button,
+  )
+  .on("start", (e) => {
+    if (e.sourceEvent) {
+      stopInertia();
+      wheelGoal = null;
+    }
+    samples.length = 0;
+  })
   .on("zoom", (e) => {
     transform = e.transform;
-    hovered = null;
-    if (!pending) {
-      pending = true;
-      requestAnimationFrame(draw);
+    lastMotion = performance.now();
+    if (e.sourceEvent && /move/.test(e.sourceEvent.type)) {
+      samples.push([lastMotion, transform.x, transform.y, transform.k]);
+      while (samples.length > 6) samples.shift();
+      if (hovered || hoveredRegion) {
+        hovered = hoveredRegion = null;
+        outlineDirty = true;
+      }
     }
+    requestDraw();
+  })
+  .on("end", (e) => {
+    if (e.sourceEvent && /up|end/.test(e.sourceEvent.type)) startInertia();
+    requestDraw();
   });
-zoom.on("end", () => {
-  if (cachedView && Math.abs(cachedView.k / transform.k - 1) > 0.025) {
-    cachedView = null;
-    if (!pending) requestAnimationFrame(draw);
-    pending = true;
-  }
-});
 const surface = d3.select(canvas).call(zoom);
-function camera(lon, lat, k, animated = true) {
+function startInertia() {
+  if (reducedMotion.matches || samples.length < 2) return;
+  const now = performance.now();
+  const recent = samples.filter((s) => now - s[0] < 100);
+  if (recent.length < 2) return;
+  const a = recent[0],
+    b = recent[recent.length - 1];
+  if (Math.abs(b[3] / a[3] - 1) > 0.01 || b[0] === a[0]) return;
+  const vx = (b[1] - a[1]) / (b[0] - a[0]),
+    vy = (b[2] - a[2]) / (b[0] - a[0]);
+  const speed = Math.hypot(vx, vy);
+  if (speed < 0.25) return;
+  // A gentle glide: cap the flick speed so the sheet never flies off.
+  const cap = Math.min(1, 2.2 / speed);
+  inertia = { vx: vx * cap, vy: vy * cap, last: now };
+}
+function stopInertia() {
+  inertia = null;
+}
+function stepInertia(now) {
+  if (!inertia) return;
+  const dt = Math.min(40, now - inertia.last);
+  inertia.last = now;
+  const decay = Math.exp(-dt / 260);
+  inertia.vx *= decay;
+  inertia.vy *= decay;
+  if (Math.hypot(inertia.vx, inertia.vy) < 0.02) return stopInertia();
+  surface.call(
+    zoom.translateBy,
+    (inertia.vx * dt) / transform.k,
+    (inertia.vy * dt) / transform.k,
+  );
+}
+
+// Wheel zoom eases toward its goal, so a mouse wheel glides instead of jumping.
+let wheelGoal = null;
+function zoomToward(k, p, rate) {
+  const [lo, hi] = zoom.scaleExtent();
+  stopInertia();
+  surface.interrupt();
+  wheelGoal = {
+    k: Math.max(lo, Math.min(hi, k)),
+    p,
+    rate,
+    last: performance.now(),
+  };
+  requestDraw();
+}
+canvas.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    const delta =
+      -e.deltaY *
+      (e.deltaMode === 1 ? 0.05 : e.deltaMode ? 1 : 0.002) *
+      (e.ctrlKey ? 8 : 1);
+    const from = wheelGoal ? wheelGoal.k : transform.k;
+    const notched = Math.abs(e.deltaY) >= 50 || e.deltaMode;
+    zoomToward(from * Math.pow(2, delta), d3.pointer(e, canvas), notched ? 10 : 24);
+  },
+  { passive: false },
+);
+canvas.addEventListener("dblclick", (e) => {
+  zoomToward(transform.k * (e.shiftKey ? 0.45 : 2.2), d3.pointer(e, canvas), 8);
+});
+function stepWheel(now) {
+  if (!wheelGoal) return;
+  const dt = Math.min(50, now - wheelGoal.last) / 1000;
+  wheelGoal.last = now;
+  const f = 1 - Math.exp(-dt * (reducedMotion.matches ? 80 : wheelGoal.rate));
+  const k = Math.exp(
+    Math.log(transform.k) + (Math.log(wheelGoal.k) - Math.log(transform.k)) * f,
+  );
+  if (Math.abs(Math.log(wheelGoal.k / k)) < 0.002) {
+    surface.call(zoom.scaleTo, wheelGoal.k, wheelGoal.p);
+    wheelGoal = null;
+  } else surface.call(zoom.scaleTo, k, wheelGoal.p);
+}
+
+function camera(lon, lat, k, animated = true, onDone) {
   const [x, y] = projection([lon, lat]);
-  const t = d3.zoomIdentity
+  const goal = d3.zoomIdentity
     .translate(width / 2, height / 2)
     .scale(k)
     .translate(-x, -y);
+  stopInertia();
+  wheelGoal = null;
   const node = surface.interrupt();
-  (animated && !reducedMotion.matches
-    ? node.transition().duration(620)
-    : node
-  ).call(zoom.transform, t);
+  if (!animated || reducedMotion.matches) {
+    node.call(zoom.transform, goal);
+    onDone?.();
+    return;
+  }
+  const from = transform;
+  const a = [(width / 2 - from.x) / from.k, (height / 2 - from.y) / from.k, width / from.k];
+  const b = [x, y, width / k];
+  const duration = Math.max(
+    520,
+    Math.min(1800, d3.interpolateZoom(a, b).duration * 0.7),
+  );
+  node
+    .transition()
+    .duration(duration)
+    .ease(d3.easeCubicInOut)
+    .call(zoom.transform, goal)
+    .on("end", () => onDone?.());
+}
+// On a tall phone the whole sheet would be a thin strip, so the world view
+// opens closer, filling more of the height, and the reader pans across it.
+function worldFill() {
+  return Math.max(1, Math.min(2.4, (height * 0.58) / (MAP[1] * base)));
+}
+function worldView(animated = true) {
+  const fill = worldFill();
+  camera(fill > 1.2 ? 14 : 0, fill > 1.2 ? 22 : 4, base * fill, animated);
 }
 function reset() {
   dismissProfile();
-  $("view").textContent = "World view";
-  if (!target) $("message").textContent = "";
-  camera(0, 13, base);
+  if (!target) setMessage("");
+  worldView();
 }
 function resize() {
+  const w = canvas.clientWidth,
+    h = canvas.clientHeight;
+  const r = Math.min(devicePixelRatio || 1, 2);
+  if (!w || !h || (w === width && h === height && r === ratio)) return;
+  const first = !width;
   const center = width
     ? projection.invert(transform.invert([width / 2, height / 2]))
-    : [0, 13];
-  const level = base ? transform.k / base : 1;
-  if (width === canvas.clientWidth && height === canvas.clientHeight) return;
-  cachedView = null;
-  width = canvas.clientWidth;
-  height = canvas.clientHeight;
-  const ratio = Math.min(devicePixelRatio || 1, 2);
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
-  outline.width = canvas.width;
-  outline.height = canvas.height;
-  base = Math.min(width / 960, height / 380);
-  zoom.scaleExtent([base, Math.max(150, base * 80)]);
-  camera(...center, base * level, false);
-}
-function visible(item, pad = 0) {
-  const { x, y, k } = transform;
-  const [[left, top], [right, bottom]] = item.bounds;
-  return (
-    right * k + x >= -pad &&
-    left * k + x <= width + pad &&
-    bottom * k + y >= -pad &&
-    top * k + y <= height + pad
+    : [0, 4];
+  const level = width ? transform.k / base : 1;
+  width = w;
+  height = h;
+  if (r !== ratio) clearTiles();
+  ratio = r;
+  for (const c of [canvas, outline, shipsCanvas, labelCanvas]) {
+    c.width = Math.round(width * ratio);
+    c.height = Math.round(height * ratio);
+  }
+  sea?.resize(width, height, Math.min(ratio, 1.5));
+  const oldBase = base;
+  base = Math.min(
+    width / (MAP[0] + 2 * SHEET_PAD + 36),
+    height / (MAP[1] + 2 * SHEET_PAD + 70),
   );
+  zoom
+    .scaleExtent([base * 0.8, base * 200])
+    .translateExtent([
+      [-SHEET_PAD - 300, -SHEET_PAD - 220],
+      [MAP[0] + SHEET_PAD + 300, MAP[1] + SHEET_PAD + 220],
+    ]);
+  if (oldBase !== base) clearTiles();
+  if (first) worldView(false);
+  else camera(...center, base * level, false);
+  requestDraw();
+}
+function requestDraw() {
+  needsDraw = true;
 }
 
-// Keep an overscan margin so ordinary pans reuse the printed geography.
-// Labels, outlines and state lines stay at screen resolution during gestures.
-function drawTerrain(ratio) {
+/* ---------- tiles ---------- */
+// The map is printed into 384px tiles at half-octave zoom steps, off the page
+// in a worker. Panning only asks for the new tiles at the edges, and coarser
+// tiles stand in until finer ones arrive, so a gesture never waits.
+const tiles = new Map();
+let tileClock = 0;
+let tilesInFlight = 0;
+const MAX_IN_FLIGHT = 3;
+function tileZ(k) {
+  return Math.max(-1, Math.ceil(2 * Math.log2(k / base) - 0.05));
+}
+function tileScale(z) {
+  return base * Math.pow(2, z / 2);
+}
+function tileKey(z, x, y) {
+  return z + "/" + x + "/" + y;
+}
+function markStale(test) {
+  for (const tile of tiles.values()) if (test(tile)) tile.stale = true;
+  requestDraw();
+}
+function dropTile(tile) {
+  tiles.delete(tile.key);
+  tile.image?.close?.();
+}
+function clearTiles() {
+  for (const tile of [...tiles.values()]) dropTile(tile);
+}
+function evictTiles() {
+  if (tiles.size < 220) return;
+  const list = [...tiles.values()]
+    .filter((t) => t.z > 0 && t.used < tileClock && !t.pending)
+    .sort((a, b) => a.used - b.used);
+  for (const t of list.slice(0, tiles.size - 160)) dropTile(t);
+}
+function requestTile(z, tx, ty) {
+  const key = tileKey(z, tx, ty);
+  let tile = tiles.get(key);
+  if (!tile) {
+    const ts = tileScale(z);
+    const size = TILE / ts;
+    tile = {
+      key,
+      z,
+      tx,
+      ty,
+      ver: 0,
+      bounds: [tx * size, ty * size, (tx + 1) * size, (ty + 1) * size],
+    };
+    tiles.set(key, tile);
+  }
+  tile.stale = false;
+  tile.pending = true;
+  tile.ver++;
+  tilesInFlight++;
+  toPrinter({
+    type: "tile",
+    key,
+    ver: tile.ver,
+    ts: tileScale(z),
+    detail: tileScale(z) / base,
+    box: tile.bounds,
+    px: Math.round(TILE * ratio),
+  });
+}
+function tileArrived({ key, image }) {
+  tilesInFlight = Math.max(0, tilesInFlight - 1);
+  const tile = tiles.get(key);
+  if (!tile) return image?.close?.();
+  tile.pending = false;
+  tile.image?.close?.();
+  tile.image = image;
+  tile.ready = true;
+  stats.tiles++;
+  requestDraw();
+}
+function drawTiles() {
+  tileClock++;
   const k = transform.k;
-  const pad = 96;
-  const scale = cachedView ? k / cachedView.k : 1;
-  const x = cachedView ? transform.x - (cachedView.x + pad) * scale : 0;
-  const y = cachedView ? transform.y - (cachedView.y + pad) * scale : 0;
-  if (
-    cachedView &&
-    scale < 1.5 &&
-    x <= 0 &&
-    y <= 0 &&
-    x + (width + 2 * pad) * scale >= width &&
-    y + (height + 2 * pad) * scale >= height
-  ) {
-    ctx.drawImage(
-      terrain,
-      x,
-      y,
-      (width + 2 * pad) * scale,
-      (height + 2 * pad) * scale,
-    );
-    return;
+  const z = tileZ(k);
+  const ts = tileScale(z);
+  const size = TILE / ts;
+  const [mx0, my0] = transform.invert([0, 0]);
+  const [mx1, my1] = transform.invert([width, height]);
+  const edge = SHEET_PAD + 4;
+  const x0 = Math.max(Math.floor(-edge / size), Math.floor(mx0 / size)),
+    x1 = Math.min(Math.floor((MAP[0] + edge) / size), Math.floor(mx1 / size));
+  const y0 = Math.max(Math.floor(-edge / size), Math.floor(my0 / size)),
+    y1 = Math.min(Math.floor((MAP[1] + edge) / size), Math.floor(my1 / size));
+  if (printerReady && tilesInFlight < MAX_IN_FLIGHT) {
+    const want = [];
+    const cx = (mx0 + mx1) / 2,
+      cy = (my0 + my1) / 2;
+    for (let ty = y0; ty <= y1; ty++)
+      for (let tx = x0; tx <= x1; tx++) {
+        const t = tiles.get(tileKey(z, tx, ty));
+        if (!t || (t.stale && !t.pending))
+          want.push([
+            (t?.ready ? 1e6 : 0) +
+              Math.hypot((tx + 0.5) * size - cx, (ty + 0.5) * size - cy),
+            tx,
+            ty,
+          ]);
+      }
+    want.sort((a, b) => a[0] - b[0]);
+    for (const [, tx, ty] of want) {
+      if (tilesInFlight >= MAX_IN_FLIGHT) break;
+      requestTile(z, tx, ty);
+    }
   }
-  cachedView = transform;
-  const w = Math.ceil((width + 2 * pad) * ratio),
-    h = Math.ceil((height + 2 * pad) * ratio);
-  if (terrain.width !== w || terrain.height !== h) {
-    terrain.width = w;
-    terrain.height = h;
-  }
-  ink.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ink.save();
-  ink.translate(transform.x + pad, transform.y + pad);
-  ink.scale(k, k);
-  ink.fillStyle = "#8fb8d0";
-  ink.fillRect(-1e5, -1e5, 2e5, 2e5);
-  printTexture(waterLines, k, pad);
-  ink.strokeStyle = "#537d9485";
-  ink.lineWidth = 0.65 / k;
-  ink.stroke(grid);
-  const shown = countries.filter((item) => visible(item, pad));
-  ink.lineJoin = "round";
-  ink.strokeStyle = "#e6ede1";
-  ink.lineWidth = 3 / k;
-  for (const item of shown) ink.stroke(item.shape);
-  for (const item of shown) {
-    ink.fillStyle = item.color;
-    ink.fill(item.shape);
-    ink.strokeStyle = "#566958";
-    ink.lineWidth = 1.0 / k;
-    ink.stroke(item.shape);
-  }
-  if (relief) ink.drawImage(relief, 0, 0, 960, 480);
-  printTexture(paper, k, pad);
-  ink.restore();
-  ctx.drawImage(terrain, -pad, -pad, width + 2 * pad, height + 2 * pad);
+
+  const snap = (v) => Math.round(v * ratio) / ratio;
+  const blit = (img, sx, sy, sw, sh, a, b, c, d) => {
+    const dx = snap(transform.x + a * k),
+      dy = snap(transform.y + b * k);
+    const ex = snap(transform.x + c * k),
+      ey = snap(transform.y + d * k);
+    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, ex - dx, ey - dy);
+  };
+  const place = (tile) => {
+    const [a, b, c, d] = tile.bounds;
+    blit(tile.image, 0, 0, tile.image.width, tile.image.height, a, b, c, d);
+  };
+  let missing = false;
+  for (let ty = y0; ty <= y1; ty++)
+    for (let tx = x0; tx <= x1; tx++) {
+      const tile = tiles.get(tileKey(z, tx, ty));
+      if (tile?.ready) {
+        tile.used = tileClock;
+        place(tile);
+        continue;
+      }
+      missing = true;
+      // Stand-ins: a coarser ancestor first, then finer children.
+      let drawn = false;
+      for (let pz = z - 1; pz >= Math.max(-1, z - 10) && !drawn; pz--) {
+        const psize = TILE / tileScale(pz);
+        const ptx = Math.floor(((tx + 0.5) * size) / psize),
+          pty = Math.floor(((ty + 0.5) * size) / psize);
+        const parent = tiles.get(tileKey(pz, ptx, pty));
+        if (!parent?.ready) continue;
+        parent.used = tileClock;
+        const unit = parent.image.width / psize;
+        blit(
+          parent.image,
+          (tx * size - ptx * psize) * unit,
+          (ty * size - pty * psize) * unit,
+          size * unit,
+          size * unit,
+          tx * size,
+          ty * size,
+          (tx + 1) * size,
+          (ty + 1) * size,
+        );
+        drawn = true;
+      }
+      if (!drawn)
+        for (const cz of [z + 1, z + 2]) {
+          const csize = TILE / tileScale(cz);
+          for (let yy = Math.floor((ty * size) / csize); yy * csize < (ty + 1) * size; yy++)
+            for (let xx = Math.floor((tx * size) / csize); xx * csize < (tx + 1) * size; xx++) {
+              const child = tiles.get(tileKey(cz, xx, yy));
+              if (child?.ready) place(child);
+            }
+        }
+    }
+  if (missing) requestDraw();
+  evictTiles();
 }
 
-function draw() {
-  pending = false;
-  if (!countries || !width) return;
+/* ---------- printer ---------- */
+let printerReady = false;
+let toPrinter;
+function startPrinter(styles) {
+  const local = () => {
+    // No OffscreenCanvas: print on the page, one tile per task.
+    const handle = createPrinter(
+      (message) => setTimeout(() => fromPrinter(message)),
+      false,
+    );
+    toPrinter = (message) => setTimeout(() => handle(message));
+  };
+  let worker;
+  try {
+    worker = new Worker("printer-worker.js");
+  } catch {}
+  if (worker) {
+    toPrinter = (message, transfer) => worker.postMessage(message, transfer || []);
+    worker.onmessage = ({ data }) => {
+      if (data.type !== "unsupported") return fromPrinter(data);
+      worker.terminate();
+      local();
+      sendInit(styles);
+    };
+  } else local();
+  sendInit(styles);
+}
+async function sendInit(styles) {
+  let paper = stock;
+  try {
+    paper = await createImageBitmap(stock);
+  } catch {}
+  toPrinter({ type: "init", styles, paper }, paper instanceof ImageBitmap ? [paper] : []);
+  if (relief) sendRelief(relief);
+}
+async function sendRelief(image) {
+  let bitmap = image;
+  try {
+    bitmap = await createImageBitmap(image);
+  } catch {}
+  toPrinter({ type: "relief", bitmap }, bitmap instanceof ImageBitmap ? [bitmap] : []);
+  markStale(() => true);
+}
+function fromPrinter(data) {
+  switch (data.type) {
+    case "ready":
+      printerReady = true;
+      requestDraw();
+      break;
+    case "distance":
+      sea?.setDistance(data.data, data.width, data.height, data.range);
+      requestDraw();
+      break;
+    case "tile":
+      tileArrived(data);
+      break;
+    case "country":
+      countryArrived(data.result);
+      break;
+    case "hydro":
+      hydroDetail = {
+        rivers: data.result.rivers.map((v) => ({ ...v, shape: new Path2D(v.d) })),
+        lakes: data.result.lakes.map((v) => ({ ...v, shape: new Path2D(v.d) })),
+      };
+      detailInFlight = Math.max(0, detailInFlight - 1);
+      markStale((t) => tileScale(t.z) / base >= 5.6);
+      break;
+    case "error":
+      console.warn("Printer:", data.of, data.key || "", data.error);
+      if (data.of === "tile") {
+        tilesInFlight = Math.max(0, tilesInFlight - 1);
+        const tile = tiles.get(data.key);
+        if (tile) tile.pending = false;
+      } else if (data.of === "country" || data.of === "hydro")
+        detailInFlight = Math.max(0, detailInFlight - 1);
+      requestDraw();
+      break;
+  }
+}
+
+/* ---------- labels ---------- */
+function makeLabeler() {
+  const cell = 64;
+  const grid = new Map();
+  return function fits(x0, y0, x1, y1) {
+    const cx0 = Math.floor(x0 / cell),
+      cx1 = Math.floor(x1 / cell);
+    const cy0 = Math.floor(y0 / cell),
+      cy1 = Math.floor(y1 / cell);
+    for (let cy = cy0; cy <= cy1; cy++)
+      for (let cx = cx0; cx <= cx1; cx++)
+        for (const b of grid.get(cx * 4096 + cy) || [])
+          if (x0 < b[2] && x1 > b[0] && y0 < b[3] && y1 > b[1]) return false;
+    const box = [x0, y0, x1, y1];
+    for (let cy = cy0; cy <= cy1; cy++)
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const key = cx * 4096 + cy;
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push(box);
+      }
+    return true;
+  };
+}
+const spacing = "letterSpacing" in CanvasRenderingContext2D.prototype;
+const widths = new Map();
+function measure(font, track, name) {
+  const key = font + track + name;
+  let w = widths.get(key);
+  if (w === undefined) {
+    w = ctx.measureText(name).width;
+    if (widths.size > 6000) widths.clear();
+    widths.set(key, w);
+  }
+  return w;
+}
+function drawLabels() {
   const k = transform.k,
     detail = k / base;
-  const ratio = canvas.width / width;
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-  drawTerrain(ratio);
-  const shown = countries.filter((item) => visible(item));
-  ctx.save();
-  ctx.translate(transform.x, transform.y);
-  ctx.scale(k, k);
-  const stateAlpha = Math.max(0, Math.min(1, (k - 2) / 1.2));
-  if (stateAlpha) {
-    ctx.globalAlpha = stateAlpha;
-    ctx.strokeStyle = "#828a72";
-    ctx.lineWidth = 0.8 / k;
-    ctx.setLineDash([3 / k, 2 / k]);
-    for (const item of states.filter((item) => visible(item)))
-      ctx.stroke(item.shape);
-    ctx.setLineDash([]);
-    ctx.globalAlpha = 1;
-  }
-  ctx.restore();
-  const occupied = [];
-  function label(name, point, font, color, halo, alpha = 1) {
-    if (alpha <= 0) return;
-    const [x, y] = transform.apply(point);
-    if (x < 0 || y < 6 || x > width || y > height - 5) return;
+  const fits = makeLabeler();
+  const drawn = new Set();
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  function text(name, x, y, size, family, color, halo, alpha, track = 0, align = "center", symbol) {
+    if (alpha <= 0.02) return false;
+    if (x < -300 || x > width + 300 || y < -30 || y > height + 30) return false;
+    const font = size.toFixed(1) + "px " + family;
     ctx.font = font;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const half = ctx.measureText(name).width / 2 + 3;
-    if (
-      occupied.some(
-        (b) => Math.abs(b.y - y) < 14 && Math.abs(b.x - x) < half + b.half,
-      )
-    )
-      return;
-    occupied.push({ x, y, half });
+    if (spacing) ctx.letterSpacing = track.toFixed(1) + "px";
+    const w = measure(font, track, name);
+    const left = align === "left" ? x : x - w / 2;
+    if (left < 2 || left + w > width - 2 || y - size / 2 < 2 || y + size / 2 > height - 2)
+      return false;
+    if (!fits((symbol ? x - 12 : left) - 2, y - size * 0.55, left + w + 2, y + size * 0.55))
+      return false;
+    ctx.textAlign = align;
     ctx.globalAlpha = Math.min(1, alpha);
+    if (symbol) symbol();
     ctx.strokeStyle = halo;
-    ctx.lineWidth = 2.7;
-    ctx.lineJoin = "round";
+    ctx.lineWidth = 3;
     ctx.strokeText(name, x, y);
     ctx.fillStyle = color;
     ctx.fillText(name, x, y);
     ctx.globalAlpha = 1;
+    return true;
   }
-  for (const [name, lon, lat] of oceans)
-    label(
-      name,
-      projection([lon, lat]),
-      "italic 12px Georgia",
-      "#294e62",
-      "#bed6dc",
+  const at = (p) => transform.apply(p);
+  drawFrameText(fits);
+
+  // Big countries first, so the big names hold their place. Microstates
+  // wait until after the capitals, so Vatican City never hides Rome.
+  const small = [];
+  const countryLabel = (c, span) => {
+    let [x, y] = at(c.point);
+    // Up close, step the name aside rather than letter it over the capital.
+    const capital = detail >= 3 && c.hi?.cities.find((v) => v.kind === 2);
+    if (capital) {
+      const [cx, cy] = at(capital.point);
+      const half = c.name.length * 9;
+      if (Math.abs(cy - y) < 26 && cx > x - half - 70 && cx < x + half) y = cy + (cy > y ? -30 : 30);
+    }
+    // Small states get small lettering, so Monaco never outshouts France.
+    const fit = Math.min(1, Math.sqrt(span / 110));
+    const size = Math.max(
+      9.5,
+      Math.min(30, 10.5 + Math.sqrt(detail) * 2.3 + (c.threshold < 0.5 ? 2 : 0)) * fit,
     );
-  for (const item of shown) {
-    if (target && item === target) continue;
-    label(
-      item.name,
-      item.point,
-      `600 ${Math.min(24, 11 + Math.sqrt(k) * 1.8)}px Georgia`,
-      "#293e35",
-      "#f4e7c6",
-      Math.min(1, 0.8 + k - item.threshold),
-    );
+    if (text(c.name.toUpperCase(), x, y, size, "FellSC, Georgia, serif", "#352a1e", "#f3e7cbd0", ramp(detail, c.threshold - 0.35, c.threshold), size * 0.14))
+      drawn.add(c.name);
+  };
+  for (const c of countries) {
+    if (target && c === target) continue;
+    const alpha = ramp(detail, c.threshold - 0.35, c.threshold);
+    if (alpha <= 0 || !overlapsView(c.bounds)) continue;
+    const [[l, t], [r, b]] = c.bounds;
+    const span = Math.max(r - l, b - t) * k;
+    if (span > width * 2.6 && detail > 4) continue;
+    if (span < 60 && detail > 3) small.push([c, span]);
+    else countryLabel(c, span);
   }
-  for (const item of states)
-    label(
-      item.name,
-      item.point,
-      "12px Georgia",
-      "#3f4b38",
-      "#e6ddc6",
-      stateAlpha,
-    );
+
+  // Oceans in wide italic capitals.
+  const oceanAlpha = 1 - ramp(detail, 3.5, 6);
+  for (const [name, lon, lat, scale] of oceans) {
+    const [x, y] = at(projection([lon, lat]));
+    const size = Math.min(26, (11 + Math.sqrt(detail) * 3) * scale);
+    text(name, x, y, size, "Fell, Georgia, serif", "#33545a", "#c9d8d0a0", oceanAlpha * 0.85, Math.min(10, 3 + detail * 1.6));
+  }
+
+  // Cities from loaded chunks, plus the bundled list where no chunk is loaded.
+  const list = [];
+  const loaded = [];
+  if (detail >= 2.2)
+    for (const c of countries) {
+      if (!c.hi || !overlapsView(c.bounds)) continue;
+      loaded.push(c.bounds);
+      for (const city of c.hi.cities) if (city.threshold <= detail) list.push(city);
+    }
   for (const city of cities) {
-    const alpha = (k - city.threshold) / 1.4;
-    if (alpha > 0)
-      label(
-        (city.capital ? "★ " : "• ") + city.name,
-        city.point,
-        "12px Georgia, serif",
-        city.capital ? "#773f30" : "#37483b",
-        "#f3e7cf",
-        alpha,
-      );
+    if (city.threshold > detail) continue;
+    const p = city.point;
+    if (loaded.some((b) => b[0][0] <= p[0] && p[0] <= b[1][0] && b[0][1] <= p[1] && p[1] <= b[1][1]))
+      continue;
+    list.push(city);
   }
-  drawBorders();
-  $("level").textContent = detail.toFixed(1) + "×";
+  list.sort((a, b) => b.rank - a.rank);
+  const drawCity = (city) => {
+    const [x, y] = at(city.point);
+    if (x < -10 || y < -10 || x > width + 10 || y > height + 10) return;
+    if (drawn.has(city.name)) return;
+    const alpha = ramp(detail, city.threshold, city.threshold * 1.3);
+    const capital = city.kind === 2,
+      seat = city.kind === 1;
+    const big = capital || city.pop > 1e6;
+    const size = capital ? 13.5 : seat || big ? 12.5 : 11.5;
+    if (
+      text(
+        city.name,
+        x + 8,
+        y,
+        size,
+        capital ? "FellSC, Georgia, serif" : "Fell, Georgia, serif",
+        capital ? "#6b2d1f" : "#33291e",
+        "#f4e9d0d0",
+        Math.max(0.35, alpha),
+        capital ? 1.1 : 0.2,
+        "left",
+        () => townMark(x, y, city.kind, city.pop),
+      )
+    )
+      drawn.add(city.name);
+  };
+  let i = 0;
+  for (; i < list.length && list[i].kind === 2; i++) drawCity(list[i]);
+  for (const [c, span] of small) countryLabel(c, span);
+  // Up close the towns outrank the province names; further out only the
+  // great cities do.
+  const before = [],
+    after = [];
+  for (; i < list.length; i++)
+    (detail >= 8 || list[i].pop >= 1e6 ? before : after).push(list[i]);
+  before.forEach(drawCity);
+
+  // Provinces in italic, between capitals and towns.
+  const regionAlpha = ramp(detail, 2.8, 4);
+  if (regionAlpha > 0) {
+    const labels = [];
+    let usLoaded = false;
+    for (const c of countries) {
+      if (!c.hi || !overlapsView(c.bounds)) continue;
+      if (c.key === "united-states-of-america") usLoaded = true;
+      for (const r of c.hi.regions) {
+        const area = r.area * k * k;
+        if (area < 4800 || area > width * height * 3) continue;
+        labels.push(r);
+      }
+    }
+    if (!usLoaded) for (const st of states) labels.push(st);
+    labels.sort((a, b) => (a.rank || 0) - (b.rank || 0) || b.area - a.area);
+    for (const r of labels) {
+      if (drawn.has(r.name)) continue;
+      const [x, y] = at(r.point);
+      const size = Math.min(17, 10.5 + Math.sqrt(detail) * 0.9);
+      text(r.name, x, y, size, "italic " + "Fell, Georgia, serif", "#6a5134", "#f2e6c8a0", regionAlpha * 0.95, size * 0.12);
+    }
+  }
+  after.forEach(drawCity);
+
+  // Named lakes.
+  const water = detail >= 5.6 && hydroDetail ? hydroDetail : hydro;
+  if (water && detail > 1.6)
+    for (const lake of water.lakes) {
+      if (!lake.name || lake.area * k * k < 2600) continue;
+      const [x, y] = at(lake.point);
+      text(
+        /lake|lago|lac /i.test(lake.name) ? lake.name : "L. " + lake.name,
+        x,
+        y,
+        11,
+        "italic Fell, Georgia, serif",
+        "#355057",
+        "#c6d6cf99",
+        0.9,
+        0.8,
+      );
+    }
+  if (spacing) ctx.letterSpacing = "0px";
 }
-const grid = new Path2D(path(d3.geoGraticule().step([15, 15])()));
-const outline = $("outline");
-const border = outline.getContext("2d");
-let hovered;
-function countryAt(cursor) {
-  const [x, y] = transform.invert(cursor);
-  return countries.find(
-    ({ bounds: [[left, top], [right, bottom]], shape }) =>
-      left <= x &&
-      x <= right &&
-      top <= y &&
-      y <= bottom &&
-      hitContext.isPointInPath(shape, x, y),
+// Degree numbers and the title in the sheet's margin, engraved at map scale.
+function drawFrameText(fits) {
+  const { x, y, k } = transform;
+  const o = 7;
+  if (x - (SHEET_PAD + 4) * k > width || y - (SHEET_PAD + 4) * k > height) return;
+  if (x + (MAP[0] + SHEET_PAD) * k < 0 || y + (MAP[1] + SHEET_PAD) * k < 0) return;
+  const deg = MAP[0] / 360;
+  const small = Math.min(22, 5.6 * k);
+  ctx.save();
+  ctx.fillStyle = "#3a2e22";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  if (small >= 6) {
+    ctx.font = small.toFixed(1) + "px FellSC, Georgia, serif";
+    for (let lon = -150; lon <= 150; lon += 30) {
+      const label = Math.abs(lon) + "°" + (lon ? (lon < 0 ? "W" : "E") : "");
+      const sx = x + (lon + 180) * deg * k;
+      ctx.fillText(label, sx, y + (-o - 4.6) * k);
+      ctx.fillText(label, sx, y + (MAP[1] + o + 4.6) * k);
+    }
+    for (let lat = -60; lat <= 60; lat += 30) {
+      const label = Math.abs(lat) + "°" + (lat ? (lat < 0 ? "S" : "N") : "");
+      const sy = y + (90 - lat) * deg * k;
+      ctx.fillText(label, x + (-o - 9) * k, sy);
+      ctx.fillText(label, x + (MAP[0] + o + 9) * k, sy);
+    }
+  }
+  const title = Math.min(44, 10.5 * k);
+  const ty = y + (-o - 14) * k;
+  if (title >= 8 && ty > 0) {
+    ctx.font = title.toFixed(1) + "px FellSC, Georgia, serif";
+    if (spacing) ctx.letterSpacing = (title * 0.3).toFixed(1) + "px";
+    ctx.fillText("A NEW AND ACCURATE MAP OF THE WORLD", x + (MAP[0] / 2) * k, ty);
+    const w = ctx.measureText("A NEW AND ACCURATE MAP OF THE WORLD").width;
+    fits(x + (MAP[0] / 2) * k - w / 2, ty - title, x + (MAP[0] / 2) * k + w / 2, ty + title);
+    ctx.font = "italic " + (title * 0.58).toFixed(1) + "px Fell, Georgia, serif";
+    if (spacing) ctx.letterSpacing = (title * 0.08).toFixed(1) + "px";
+    ctx.fillText("Drawn from the latest surveys", x + (MAP[0] / 2) * k, y + (MAP[1] + o + 13.5) * k);
+    if (spacing) ctx.letterSpacing = "0px";
+  }
+  ctx.restore();
+}
+function townMark(x, y, kind, pop) {
+  ctx.lineWidth = 1.1;
+  ctx.strokeStyle = "#33291e";
+  ctx.fillStyle = "#f4e9d0";
+  if (kind === 2) {
+    // A capital: a red star inside a ring.
+    ctx.beginPath();
+    ctx.arc(x, y, 4.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#8f2f1d";
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      const r = i % 2 ? 1.5 : 3.7;
+      ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+    }
+    ctx.fill();
+  } else {
+    const big = kind === 1 || pop > 1e6;
+    ctx.beginPath();
+    ctx.arc(x, y, big ? 3.1 : 2.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    if (big) {
+      ctx.fillStyle = "#33291e";
+      ctx.beginPath();
+      ctx.arc(x, y, 1.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+function overlapsView(b) {
+  const { x, y, k } = transform;
+  return (
+    b[1][0] * k + x >= 0 &&
+    b[0][0] * k + x <= width &&
+    b[1][1] * k + y >= 0 &&
+    b[0][1] * k + y <= height
   );
 }
 
-function drawBorders() {
-  const ratio = canvas.width / width;
+/* ---------- highlights and effects ---------- */
+const effects = [];
+let selectedAt = 0;
+let outlineDirty = true;
+function selectedLift(now) {
+  if (reducedMotion.matches) return 1;
+  const t = Math.min(1, (now - selectedAt) / 450);
+  return 1 - Math.pow(1 - t, 3) + Math.sin(t * Math.PI) * 0.3;
+}
+function drawOutline(now) {
   border.setTransform(1, 0, 0, 1, 0, 0);
   border.clearRect(0, 0, outline.width, outline.height);
-  border.setTransform(
-    ratio * transform.k,
-    0,
-    0,
-    ratio * transform.k,
-    ratio * transform.x,
-    ratio * transform.y,
-  );
-  border.lineJoin = "round";
-  function stroke(item, color) {
+  const { x, y, k } = transform;
+  border.setTransform(ratio * k, 0, 0, ratio * k, ratio * x, ratio * y);
+  border.lineJoin = border.lineCap = "round";
+  const detail = k / base;
+  const shapeOf = (c) => (detail >= 2.8 && c.hi ? c.hi.land : c.shape);
+  if (selected) {
+    // The chosen country lifts off the sheet and casts a soft shadow.
+    const shape = shapeOf(selected);
+    const lift = selectedLift(now);
+    border.save();
+    border.shadowColor = "#1d140b70";
+    border.shadowBlur = 14 * lift * ratio;
+    border.shadowOffsetX = 3 * lift * ratio;
+    border.shadowOffsetY = 8 * lift * ratio;
+    border.fillStyle = "#000";
+    border.fill(shape);
+    border.restore();
+    border.save();
+    border.globalCompositeOperation = "destination-out";
+    border.fillStyle = "#000";
+    border.fill(shape);
+    border.restore();
+    border.fillStyle = "#fff8e014";
+    border.fill(shape);
     border.strokeStyle = "#fff6d8";
-    border.lineWidth = 4.6 / transform.k;
-    border.stroke(item.shape);
-    border.strokeStyle = color;
-    border.lineWidth = 2.3 / transform.k;
-    border.stroke(item.shape);
+    border.lineWidth = 4.4 / k;
+    border.stroke(shape);
+    border.strokeStyle = "#8c2a16";
+    border.lineWidth = 2 / k;
+    border.stroke(shape);
   }
-  if (selected) stroke(selected, "#922c16");
-  if (hovered && hovered !== selected) stroke(hovered, "#16382e");
+  if (hoveredRegion) {
+    border.fillStyle = "#fff6d840";
+    border.fill(hoveredRegion.shape);
+    border.strokeStyle = "#5a3f22c0";
+    border.lineWidth = 1.5 / k;
+    border.stroke(hoveredRegion.shape);
+  } else if (hovered && hovered !== selected) {
+    const shape = shapeOf(hovered);
+    border.fillStyle = "#fffaf02a";
+    border.fill(shape);
+    border.strokeStyle = "#fff6d8c0";
+    border.lineWidth = 3.6 / k;
+    border.stroke(shape);
+    border.strokeStyle = "#2b2116";
+    border.lineWidth = 1.5 / k;
+    border.stroke(shape);
+  }
+  // Ink drops and stamps pinned to points on the map.
+  border.setTransform(ratio, 0, 0, ratio, 0, 0);
+  for (let i = effects.length - 1; i >= 0; i--) {
+    const e = effects[i];
+    const t = (now - e.start) / e.duration;
+    if (t >= 1) {
+      effects.splice(i, 1);
+      continue;
+    }
+    const [sx, sy] = transform.apply(e.point);
+    border.save();
+    e.draw(border, sx, sy, t);
+    border.restore();
+  }
+}
+function inkDrop(point, color = "#3a2b1c") {
+  if (reducedMotion.matches) return;
+  effects.push({
+    point,
+    start: performance.now(),
+    duration: 700,
+    draw(b, x, y, t) {
+      const e = 1 - Math.pow(1 - t, 3);
+      b.strokeStyle = color;
+      b.globalAlpha = (1 - t) * 0.65;
+      b.lineWidth = 2 * (1 - t) + 0.4;
+      b.beginPath();
+      b.arc(x, y, 4 + e * 26, 0, Math.PI * 2);
+      b.stroke();
+      b.globalAlpha = (1 - t) * 0.35;
+      b.beginPath();
+      b.arc(x, y, 2 + e * 13, 0, Math.PI * 2);
+      b.stroke();
+    },
+  });
+}
+function stamp(point, good) {
+  effects.push({
+    point,
+    start: performance.now(),
+    duration: 1300,
+    draw(b, x, y, t) {
+      const pop = reducedMotion.matches ? 1 : t < 0.16 ? 1.9 - (t / 0.16) * 0.9 : 1;
+      const fade = t > 0.7 ? 1 - (t - 0.7) / 0.3 : 1;
+      b.translate(x, y);
+      b.rotate(good ? -0.2 : 0.12);
+      b.scale(pop, pop);
+      b.globalAlpha = fade * 0.93;
+      if (good) {
+        // Wax seal with a tick.
+        b.fillStyle = "#7d1f14";
+        b.beginPath();
+        for (let i = 0; i < 18; i++) {
+          const a = (i / 18) * Math.PI * 2,
+            r = 17 + (i % 2) * 2 + Math.sin(i * 3.1) * 0.8;
+          b.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        b.fill();
+        b.strokeStyle = "#a8402c";
+        b.lineWidth = 1.5;
+        b.beginPath();
+        b.arc(0, 0, 12.5, 0, Math.PI * 2);
+        b.stroke();
+        b.strokeStyle = "#f2d9b0";
+        b.lineWidth = 2.6;
+        b.beginPath();
+        b.moveTo(-6.5, 0.5);
+        b.lineTo(-1.8, 5.5);
+        b.lineTo(7, -5.5);
+        b.stroke();
+      } else {
+        // An ink blot.
+        b.fillStyle = "#2e2118";
+        for (let i = 0; i < 9; i++) {
+          const a = i * 2.4,
+            r = 3 + ((i * 7) % 5);
+          b.beginPath();
+          b.arc(Math.cos(a) * r * 1.6, Math.sin(a) * r * 1.3, 2.2 + (i % 3), 0, Math.PI * 2);
+          b.fill();
+        }
+        b.beginPath();
+        b.arc(0, 0, 7, 0, Math.PI * 2);
+        b.fill();
+      }
+    },
+  });
+}
+
+/* ---------- ships ---------- */
+// A few small ships sail out and back along old trade routes.
+const routes = [
+  [[-8, 37], [-20, 28], [-26, 12], [-32, -8], [-25, -28], [-5, -37], [18, -38], [40, -36], [62, -28], [70, -8], [66, 10]],
+  [[-122, 33], [-140, 26], [-160, 16], [-178, 8], [170, 0], [152, -12], [140, -32]],
+  [[-66, 40], [-50, 44], [-34, 48], [-18, 48], [-8, 46]],
+];
+const voyages = routes.map((route, i) => {
+  const pts = route.map((p) => projection(p));
+  let total = 0;
+  const lengths = [0];
+  for (let j = 1; j < pts.length; j++) {
+    total += Math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]);
+    lengths.push(total);
+  }
+  return { pts, lengths, total, offset: i * 0.37, speed: 1.6 + i * 0.25 };
+});
+function drawShips(now) {
+  shipsCtx.setTransform(1, 0, 0, 1, 0, 0);
+  shipsCtx.clearRect(0, 0, shipsCanvas.width, shipsCanvas.height);
+  const detail = transform.k / base;
+  if (detail > 8) return;
+  const fade = 1 - ramp(detail, 4.5, 8);
+  shipsCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  const seconds = now / 1000;
+  const size = 26 * Math.min(2.2, Math.pow(detail, 0.45));
+  for (const v of voyages) {
+    const phase = ((seconds * v.speed) / (v.total * 2) + v.offset) % 1;
+    const forward = phase < 0.5;
+    const dist = (forward ? phase * 2 : (1 - phase) * 2) * v.total;
+    let j = 1;
+    while (j < v.lengths.length - 1 && v.lengths[j] < dist) j++;
+    const a = v.pts[j - 1],
+      b = v.pts[j];
+    const f = (dist - v.lengths[j - 1]) / (v.lengths[j] - v.lengths[j - 1] || 1);
+    const [x, y] = transform.apply([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+    if (x < -60 || y < -60 || x > width + 60 || y > height + 60) continue;
+    const heading = forward ? b[0] - a[0] : a[0] - b[0];
+    shipsCtx.save();
+    shipsCtx.translate(x, y + Math.sin(seconds * 1.1 + v.offset * 5) * 1.1);
+    shipsCtx.rotate(Math.sin(seconds * 1.4 + v.offset * 9) * 0.05);
+    if (heading < 0) shipsCtx.scale(-1, 1);
+    shipsCtx.strokeStyle = "#f6f2e2";
+    shipsCtx.lineWidth = 1;
+    for (let w = 0; w < 3; w++) {
+      const off = ((seconds * 0.5 + w / 3) % 1);
+      shipsCtx.globalAlpha = fade * (1 - off) * 0.75;
+      shipsCtx.beginPath();
+      shipsCtx.moveTo(-size * 0.4 - off * size * 0.5, size * 0.1);
+      shipsCtx.quadraticCurveTo(-size * 0.5 - off * size * 0.6, size * 0.17, -size * 0.32 - off * size * 0.9, size * 0.22);
+      shipsCtx.stroke();
+    }
+    shipsCtx.globalAlpha = fade;
+    shipsCtx.drawImage(ship, -size / 2, -size * 0.85, size, size);
+    shipsCtx.restore();
+  }
+}
+
+/* ---------- where am I ---------- */
+let bannerFor = null,
+  bannerTimer = 0,
+  lastPlace = "";
+function countryAtPoint(p) {
+  return countries.find(
+    ({ bounds: [[l, t], [r, b]], shape }) =>
+      l <= p[0] && p[0] <= r && t <= p[1] && p[1] <= b && hitContext.isPointInPath(shape, p[0], p[1]),
+  );
+}
+function regionAt(c, p) {
+  if (!c?.hi) return null;
+  return c.hi.regions.find(
+    (r) =>
+      r.bounds[0][0] <= p[0] &&
+      p[0] <= r.bounds[1][0] &&
+      r.bounds[0][1] <= p[1] &&
+      p[1] <= r.bounds[1][1] &&
+      hitContext.isPointInPath(r.shape, p[0], p[1]),
+  );
+}
+function updatePlace(settled) {
+  const detail = transform.k / base;
+  const center = transform.invert([width / 2, height / 2]);
+  let place = "The Known World";
+  const c = detail >= 1.8 ? countryAtPoint(center) : null;
+  if (c) {
+    place = c.name;
+    const r = detail >= 3.6 ? regionAt(c, center) : null;
+    if (r) place = r.name + ", " + c.name;
+  } else if (detail >= 1.8) place = "Open sea";
+  if (place !== lastPlace) {
+    lastPlace = place;
+    $("view").textContent = place;
+  }
+  if (detail < 1.6) bannerFor = null;
+  if (!settled || !c || detail < 2.2 || target || c === bannerFor || selected === c) return;
+  const [[l, t], [r, b]] = c.bounds;
+  const span = Math.max((r - l) * transform.k, (b - t) * transform.k);
+  if (span > Math.min(width, height) * 0.4) showBanner(c);
+}
+function showBanner(c) {
+  bannerFor = c;
+  const banner = $("banner");
+  banner.querySelector("small").textContent = c.profile.region || "";
+  banner.querySelector("b").textContent = c.name;
+  banner.classList.remove("show");
+  void banner.offsetWidth;
+  banner.classList.add("show");
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => banner.classList.remove("show"), 3000);
+}
+let scaleKey = "";
+function updateScaleBar() {
+  const center = projection.invert(transform.invert([width / 2, height / 2]));
+  const lat = Math.max(-75, Math.min(75, center[1]));
+  const pxPerDeg = (transform.k * MAP[0]) / 360;
+  const milesPerPx = (69.17 * Math.cos((lat * Math.PI) / 180)) / pxPerDeg;
+  const goal = 120 * milesPerPx;
+  const pow = Math.pow(10, Math.floor(Math.log10(goal)));
+  const nice = [1, 2, 5, 10].map((m) => m * pow).filter((v) => v <= goal).pop() || pow;
+  const px = nice / milesPerPx;
+  const key = nice + ":" + Math.round(px);
+  if (key === scaleKey) return;
+  scaleKey = key;
+  const bar = $("scalebar");
+  bar.style.setProperty("--w", px.toFixed(1) + "px");
+  bar.querySelector("b").textContent = nice.toLocaleString("en-US");
+  $("level").textContent = (transform.k / base).toFixed(transform.k / base < 10 ? 1 : 0) + "×";
+}
+
+/* ---------- loop ---------- */
+const stats = { frames: 0, tiles: 0, print: 0, draw: 0, last: performance.now(), fps: 0 };
+let lastSea = 0;
+let lastKey = "";
+let settledOnce = false;
+function frame(now) {
+  requestAnimationFrame(frame);
+  stepWheel(now);
+  stepInertia(now);
+  const key = transform.x + "," + transform.y + "," + transform.k;
+  const moved = key !== lastKey;
+  lastKey = key;
+  const animate = mapActive && !reducedMotion.matches && !document.hidden;
+  // The water moves at 30 frames a second; that is plenty for a calm sea.
+  if (sea && (moved || (animate && now - lastSea > 31) || !lastSea)) {
+    sea.render(transform, transform.k / base, animate ? now / 1000 : 12, MAP, SHEET_PAD);
+    lastSea = now;
+  }
+  if (moved || animate) drawShips(animate ? now : 4000);
+  if (!countries || !width) return;
+  if (needsDraw || moved) {
+    needsDraw = false;
+    const t0 = performance.now();
+    for (const c of [tileCtx, labelCtx]) {
+      c.setTransform(ratio, 0, 0, ratio, 0, 0);
+      c.clearRect(0, 0, width, height);
+    }
+    ctx = tileCtx;
+    drawTiles();
+    ctx = labelCtx;
+    drawLabels();
+    ctx = tileCtx;
+    stats.draw = performance.now() - t0;
+    updateFolds();
+    updateScaleBar();
+    updatePlace(false);
+    requestDetail();
+    outlineDirty = true;
+  }
+  const settled = now - lastMotion > 220 && !wheelGoal && !inertia;
+  if (settled && !settledOnce) {
+    settledOnce = true;
+    updatePlace(true);
+  }
+  if (!settled) settledOnce = false;
+  if (outlineDirty || effects.length || (selected && now - selectedAt < 500)) {
+    outlineDirty = false;
+    drawOutline(now);
+  }
+  if (debug) {
+    stats.frames++;
+    if (now - stats.last > 500) {
+      stats.fps = Math.round((stats.frames * 1000) / (now - stats.last));
+      stats.frames = 0;
+      stats.last = now;
+      $("debug").textContent = `${stats.fps} fps · frame ${stats.draw.toFixed(1)}ms · ${tiles.size} tiles · ${stats.tiles} printed · ${tilesInFlight} printing${seaNote}`;
+    }
+  }
+}
+function updateFolds() {
+  const alpha = 1 - ramp(transform.k / base, 1.5, 3);
+  if (alpha <= 0) {
+    if (foldLayer.style.display !== "none") foldLayer.style.display = "none";
+    return;
+  }
+  foldLayer.style.display = "";
+  foldLayer.style.opacity = alpha.toFixed(3);
+  const { x, y, k } = transform;
+  foldLayer.style.transform = `matrix(${k},0,0,${k},${x - SHEET_PAD * k},${y - SHEET_PAD * k})`;
+}
+
+/* ---------- detail loading ---------- */
+const requested = new Set();
+let detailInFlight = 0;
+function countryArrived(r) {
+  detailInFlight = Math.max(0, detailInFlight - 1);
+  const c = countries.find((c) => c.key === r.key);
+  if (!c) return;
+  c.hi = {
+    land: r.land ? new Path2D(r.land) : c.shape,
+    mesh: r.mesh ? new Path2D(r.mesh) : null,
+    regions: r.regions.map((v) => ({ ...v, shape: new Path2D(v.d) })),
+    cities: r.cities.map((v) => ({
+      ...v,
+      rank: v.kind * 1e9 + v.pop,
+      threshold: cityThreshold(v),
+    })),
+  };
+  const [[l, t], [rr, b]] = c.bounds;
+  markStale(
+    (tile) =>
+      tileScale(tile.z) / base >= 2.6 &&
+      tile.bounds[2] >= l - 20 &&
+      tile.bounds[0] <= rr + 20 &&
+      tile.bounds[3] >= t - 20 &&
+      tile.bounds[1] <= b + 20,
+  );
+  if (c.key === "united-states-of-america")
+    markStale((tile) => tileScale(tile.z) / base >= 2.6);
+}
+function cityThreshold(v) {
+  const t = Math.pow(2, v.minZoom - 3.1);
+  if (v.kind === 2) return Math.max(2.2, Math.min(t, 3.4));
+  if (v.kind === 1) return Math.max(3.4, Math.min(t, 8));
+  return Math.max(4, t);
+}
+function requestDetail() {
+  const detail = transform.k / base;
+  if (detail < 2 || !printerReady) return;
+  if (detail >= 5 && !requested.has("hydro")) {
+    requested.add("hydro");
+    detailInFlight++;
+    toPrinter({ type: "hydro", key: "hydro-detail" });
+  }
+  const view = [];
+  for (const c of countries) {
+    if (requested.has(c.key) || !overlapsView(c.bounds)) continue;
+    const [[l, t], [r, b]] = c.bounds;
+    const span = Math.max(r - l, b - t) * transform.k;
+    if (span < 60 && detail < 4) continue;
+    view.push([span, c]);
+  }
+  view.sort((a, b) => b[0] - a[0]);
+  for (const [, c] of view) {
+    if (detailInFlight >= 3) break;
+    requested.add(c.key);
+    detailInFlight++;
+    toPrinter({ type: "country", key: c.key });
+  }
+}
+
+/* ---------- interaction ---------- */
+function countryAt(cursor) {
+  return countryAtPoint(transform.invert(cursor));
 }
 function setupHover() {
-  let cursor, frame;
+  let cursor, pending;
   function clear() {
-    cancelAnimationFrame(frame);
-    frame = 0;
-    if (hovered) {
-      hovered = null;
-      drawBorders();
+    cancelAnimationFrame(pending);
+    pending = 0;
+    if (hovered || hoveredRegion) {
+      hovered = hoveredRegion = null;
+      outlineDirty = true;
     }
   }
   canvas.addEventListener("pointerleave", clear);
@@ -334,13 +1261,17 @@ function setupHover() {
   canvas.addEventListener("pointermove", (e) => {
     if (e.pointerType !== "mouse" || e.buttons) return;
     cursor = d3.pointer(e, canvas);
-    if (!frame)
-      frame = requestAnimationFrame(() => {
-        frame = 0;
+    if (!pending)
+      pending = requestAnimationFrame(() => {
+        pending = 0;
         const next = countryAt(cursor);
-        if (next !== hovered) {
+        const deep = transform.k / base >= 3;
+        const region = deep && next ? regionAt(next, transform.invert(cursor)) : null;
+        if (next !== hovered || region !== hoveredRegion) {
           hovered = next;
-          drawBorders();
+          hoveredRegion = region;
+          outlineDirty = true;
+          canvas.style.cursor = next ? "pointer" : "";
         }
       });
   });
@@ -351,50 +1282,99 @@ function makeItem(f) {
     shape: new Path2D(path(f)),
     bounds: path.bounds(f),
     point: path.centroid(f),
+    area: path.area(f),
     id: f.id,
   };
 }
+function setMessage(text, tone) {
+  const m = $("message");
+  m.textContent = text;
+  m.dataset.tone = tone || "";
+  if (text && !reducedMotion.matches) {
+    m.classList.remove("pop");
+    void m.offsetWidth;
+    m.classList.add("pop");
+  }
+}
 function focus(item, fly = true) {
   selected = item;
-  const [[x0, y0], [x1, y1]] = item.bounds;
-  const scale = Math.min(
-    (width * 0.76) / Math.max(x1 - x0, 1),
-    (height * 0.76) / Math.max(y1 - y0, 1),
-  );
-  if (fly)
-    camera(
-      ...projection.invert(item.point),
-      Math.min(150, Math.max(base * 2.4, scale)),
+  selectedAt = performance.now();
+  bannerFor = item;
+  outlineDirty = true;
+  if (fly) {
+    const [[x0, y0], [x1, y1]] = item.bounds;
+    const scale = Math.min(
+      (width * 0.62) / Math.max(x1 - x0, 0.5),
+      (height * 0.7) / Math.max(y1 - y0, 0.5),
     );
-  drawBorders();
-  $("view").textContent = item.name;
-  $("message").textContent = "";
+    camera(
+      ...projection.invert([(x0 + x1) / 2, (y0 + y1) / 2]),
+      Math.min(base * 60, Math.max(base * 2.2, scale)),
+    );
+  }
+  setMessage("");
   showProfile(item);
 }
+let streak = 0,
+  found = 0;
 function practice() {
   enterMap();
   const pool = countries.filter(
     (c) => c.threshold < 1.1 && c !== target && c.name !== "Antarctica",
   );
   target = pool[Math.floor(Math.random() * pool.length)];
-  reset();
+  dismissProfile();
+  if (transform.k / base > worldFill() * 1.3) worldView();
+  document.body.classList.add("practicing");
   $("practice").setAttribute("aria-pressed", "true");
-  $("explore").setAttribute("aria-pressed", "false");
-  $("message").textContent = "Find " + target.name + " on the map";
+  setMessage("Find " + target.name, "quest");
+  updateScore();
+}
+function updateScore() {
+  const score = $("score");
+  score.hidden = !target;
+  score.textContent = found
+    ? found + " found" + (streak > 1 ? " · " + streak + " in a row" : "")
+    : "Click the country on the map";
 }
 function explore() {
   enterMap();
   target = null;
+  streak = 0;
+  document.body.classList.remove("practicing");
   $("practice").setAttribute("aria-pressed", "false");
-  $("explore").setAttribute("aria-pressed", "true");
+  updateScore();
   reset();
 }
+
+/* ---------- start ---------- */
+function tint(hex, amount) {
+  const n = parseInt(hex.slice(1), 16);
+  const rgb = [n >> 16, (n >> 8) & 255, n & 255];
+  return (
+    "rgb(" +
+    rgb.map((v, i) => Math.round(PARCHMENT[i] * (1 - amount) + v * amount)).join(",") +
+    ")"
+  );
+}
 async function start() {
-  const [world, us, data, profiles] = await Promise.all(
-    ["countries", "states", "labels", "profiles"].map((n) =>
-      d3.json("assets/" + n + ".json"),
+  const bar = $("loadBar");
+  let loaded = 0;
+  const names = ["countries", "states", "labels", "profiles", "hydro"];
+  const fonts = Promise.all([
+    document.fonts.load("16px Fell"),
+    document.fonts.load("italic 16px Fell"),
+    document.fonts.load("16px FellSC"),
+  ]).catch(() => {});
+  const [world, us, data, profiles, water] = await Promise.all(
+    names.map((n) =>
+      d3.json("assets/" + n + ".json").then((v) => {
+        bar.style.setProperty("--p", (++loaded / (names.length + 1)).toFixed(2));
+        return v;
+      }),
     ),
   );
+  await fonts;
   const geometries = world.objects.countries.geometries;
   const adjacent = topojson.neighbors(geometries);
   const byId = new Map(
@@ -404,14 +1384,18 @@ async function start() {
   );
   const features = topojson.feature(world, world.objects.countries).features;
   countries = features.map(makeItem);
+  const slug = (name) =>
+    name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   countries.forEach((c, i) => {
+    c.key = slug(c.name);
     const used = new Set(adjacent[i].map((j) => countries[j].color));
     c.color =
       palette
         .map((_, j) => palette[(i + j) % palette.length])
         .find((color) => !used.has(color)) || palette[0];
+    c.fill = tint(c.color, 0.14);
     c.profile = profiles[c.name];
-    features[i].color = c.color;
+    features[i].color = tint(c.color, 0.55);
     features[i].continent = c.profile.continent;
     const row =
       data.labels[c.profile.name] || data.labels[c.name] || byId.get(c.id);
@@ -442,37 +1426,80 @@ async function start() {
           }
         }
     }
-    c.threshold = Math.min(6, Math.max(0.2, (row?.[3] || 4) * 0.53 - 0.55));
+    c.threshold = Math.min(6, Math.max(0.2, (row?.[3] || 4) * 0.53 - 0.6));
+    // Specks of island wait until they are big enough to letter beside.
+    const [[l, t], [r, b]] = c.bounds;
+    const span = Math.max(r - l, b - t);
+    if (span < 2.5) c.threshold = Math.max(c.threshold, 2.6 - span * 0.3);
   });
+  startPrinter(
+    Object.fromEntries(countries.map((c) => [c.key, { color: c.color, fill: c.fill }])),
+  );
   countries.sort((a, b) => a.threshold - b.threshold);
   states = topojson.feature(us, us.objects.states).features.map(makeItem);
-  cities = data.cities
-    .map(([name, coord, capital, pop]) => ({
-      name,
-      point: projection(coord),
-      capital,
-      threshold: capital ? 2.6 : pop > 1000000 ? 4 : 8,
-    }))
-    .sort((a, b) => a.threshold - b.threshold);
+  cities = data.cities.map(([name, coord, capital, pop]) => ({
+    name,
+    point: projection(coord),
+    kind: capital ? 2 : 0,
+    pop,
+    rank: (capital ? 2e9 : 0) + pop,
+    threshold: capital ? 2.4 : pop > 1000000 ? 4 : 7,
+  }));
+  const rewound = (f) => {
+    if (!/Polygon/.test(f.geometry?.type) || d3.geoArea(f) <= 2 * Math.PI) return f;
+    const flip = (rings) => rings.map((ring) => ring.slice().reverse());
+    const g = f.geometry;
+    const coordinates =
+      g.type === "Polygon" ? flip(g.coordinates) : g.coordinates.map(flip);
+    return { ...f, geometry: { ...g, coordinates } };
+  };
+  const toShapes = (topo, name) =>
+    topojson.feature(topo, topo.objects[name]).features.map(rewound).map((f) => ({
+      shape: new Path2D(path(f)),
+      bounds: path.bounds(f),
+      rank: f.properties.scalerank,
+      name: f.properties.name,
+      point: path.centroid(f),
+      area: path.area(f),
+    }));
+  hydro = { rivers: toShapes(water, "rivers"), lakes: toShapes(water, "lakes") };
+  bar.style.setProperty("--p", "1");
   $("countries").replaceChildren(...countries.map((c) => new Option(c.name)));
   setupHover();
   canvas.addEventListener("click", (e) => {
-    if (e.defaultPrevented) return;
-    const item = countryAt(d3.pointer(e, canvas));
+    const cursor = d3.pointer(e, canvas);
+    const point = transform.invert(cursor);
+    const item = countryAt(cursor);
     if (!item) {
+      inkDrop(point, "#2c4b55");
       if (!target) dismissProfile();
       return;
     }
     if (target) {
       if (item === target) {
         const solved = target.name;
-        practice();
-        $("message").textContent =
-          "Correct! " + solved + " · Find " + target.name;
-      } else
-        $("message").textContent =
-          "That’s " + item.name + ". Find " + target.name;
-    } else focus(item, false);
+        found++;
+        streak++;
+        stamp(point, true);
+        selected = item;
+        selectedAt = performance.now();
+        updateScore();
+        setMessage("Well found! That is " + solved + ".", "good");
+        setTimeout(() => {
+          selected = null;
+          practice();
+          setMessage("Now find " + target.name, "quest");
+        }, reducedMotion.matches ? 500 : 1100);
+      } else {
+        streak = 0;
+        stamp(point, false);
+        setMessage("That is " + item.name + ". Find " + target.name, "bad");
+        updateScore();
+      }
+    } else {
+      inkDrop(point);
+      focus(item, false);
+    }
   });
   $("search").onsubmit = (e) => {
     e.preventDefault();
@@ -484,9 +1511,9 @@ async function start() {
     if (item) {
       if (target) explore();
       focus(item);
-    } else $("message").textContent = "Choose a country from the search list.";
+    } else setMessage("Choose a country from the search list.");
   };
-  $("practice").onclick = practice;
+  $("practice").onclick = () => (target ? explore() : practice());
   $("explore").onclick = explore;
   $("home").onclick = goHome;
   $("homePractice").onclick = practice;
@@ -508,114 +1535,146 @@ async function start() {
     const b = document.createElement("button");
     b.textContent = name;
     b.onclick = () => {
+      const fly = () =>
+        camera(lon, lat, Math.min(width / (span * 2.7), height / (span * 1.85)));
+      const wasHome = !$("landing").hidden;
       explore();
-      $("view").textContent = name;
-      if (!target) $("message").textContent = "";
-      camera(lon, lat, Math.min(width / (span * 2.7), height / (span * 1.85)));
+      if (wasHome) setTimeout(fly, reducedMotion.matches ? 0 : 1700);
+      else fly();
     };
     $("regions").append(b);
     buttons.push([name, b]);
   }
   atlasIllustrations(features, buttons);
   $("explore").disabled = $("homePractice").disabled = false;
+  document.body.classList.add("ready");
   $("loadStatus").textContent = "";
-  loadRelief()
-    .then((image) => {
-      relief = image;
-      cachedView = null;
-      draw();
-    })
-    .catch(() => {});
-  const step = (f) => surface.transition().duration(300).call(zoom.scaleBy, f);
-  $("plus").onclick = () => step(1.65);
-  $("minus").onclick = () => step(1 / 1.65);
+  const step = (f) =>
+    zoomToward((wheelGoal?.k || transform.k) * f, [width / 2, height / 2], 8);
+  $("plus").onclick = () => step(2);
+  $("minus").onclick = () => step(0.5);
   canvas.onkeydown = (e) => {
     const offsets = {
-      ArrowLeft: [80, 0],
-      ArrowRight: [-80, 0],
-      ArrowUp: [0, 80],
-      ArrowDown: [0, -80],
+      ArrowLeft: [90, 0],
+      ArrowRight: [-90, 0],
+      ArrowUp: [0, 90],
+      ArrowDown: [0, -90],
     };
     if (offsets[e.key]) {
       e.preventDefault();
-      surface.call(
-        zoom.translateBy,
-        ...offsets[e.key].map((v) => v / transform.k),
-      );
+      surface
+        .transition()
+        .duration(240)
+        .ease(d3.easeCubicOut)
+        .call(zoom.translateBy, ...offsets[e.key].map((v) => v / transform.k));
     }
-    if (["+", "=", "-"].includes(e.key)) step(e.key === "-" ? 1 / 1.65 : 1.65);
+    if (["+", "=", "-"].includes(e.key)) step(e.key === "-" ? 0.5 : 2);
   };
-  $("message").textContent = "";
   resize();
   new ResizeObserver(resize).observe(canvas);
+  requestAnimationFrame(frame);
+  loadRelief()
+    .then((image) => {
+      relief = image;
+      if (toPrinter) sendRelief(image);
+    })
+    .catch(() => {});
+  if (debug) $("debug").hidden = false;
 }
 start().catch((err) => {
   console.error(err);
-  $("loadStatus").textContent =
-    "Map data could not load. Refresh to try again.";
+  if (debug) $("loadStatus").textContent = String(err.stack || err);
+  else
+  $("loadStatus").textContent = "Map data could not load. Refresh to try again.";
 });
 
+/* ---------- pages ---------- */
 function enterMap() {
   const landing = $("landing");
   if (landing.hidden || landing.inert) return;
   landing.inert = true;
-  const page = $("mapPage");
+  $("mapPage").inert = false;
   paperMotion(landing.querySelector(".home-wrap"), false, {
-    duration: 340,
+    duration: 560,
     done() {
-      document.body.classList.remove("on-home");
       landing.hidden = true;
-      page.inert = false;
-      canvas.focus({ preventScroll: true });
-      paperMotion(page, true, { duration: 420 });
     },
   });
+  document.body.classList.remove("on-home");
+  mapActive = true;
+  worldView(false);
+  descend();
+  canvas.focus({ preventScroll: true });
+}
+// The camera falls from above the desk, through cloud, onto the sheet.
+function descend() {
+  const stage = $("stage");
+  if (reducedMotion.matches || !stage.animate) return;
+  stage.animate(
+    [
+      { transform: "perspective(1600px) translateY(-6%) rotateX(42deg) scale(0.46)" },
+      { transform: "perspective(1600px) translateY(-1%) rotateX(12deg) scale(0.86)", offset: 0.6 },
+      { transform: "perspective(1600px) translateY(0) rotateX(0deg) scale(1)" },
+    ],
+    { duration: 2000, easing: "cubic-bezier(.3,.55,.15,1)" },
+  );
+  const clouds = $("clouds");
+  clouds.hidden = false;
+  clouds.animate(
+    [
+      { opacity: 1, transform: "scale(1)" },
+      { opacity: 0.9, transform: "scale(1.35)", offset: 0.3 },
+      { opacity: 0, transform: "scale(3)" },
+    ],
+    { duration: 1800, easing: "cubic-bezier(.45,0,.2,1)" },
+  ).onfinish = () => (clouds.hidden = true);
+  for (const el of document.querySelectorAll(".mapbar, .controls, #location, #scalebar"))
+    el.animate(
+      [
+        { opacity: 0, transform: "translateY(-10px)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 520, delay: 1350, fill: "backwards", easing: "ease-out" },
+    );
 }
 function goHome() {
   target = null;
   hovered = null;
+  document.body.classList.remove("practicing");
+  updateScore();
   reset();
-  const page = $("mapPage");
-  paperAnimations.get(page)?.cancel();
-  page.inert = true;
+  $("mapPage").inert = true;
+  mapActive = false;
   const landing = $("landing");
   landing.hidden = landing.inert = false;
   document.body.classList.add("on-home");
   $("explore").focus({ preventScroll: true });
-  paperMotion(landing.querySelector(".home-wrap"), true);
+  paperMotion(landing.querySelector(".home-wrap"), true, { duration: 620 });
 }
 function expandProfile(expanded, animate = true) {
   const more = $("more");
-  paperAnimations.get(more)?.cancel();
   $("expand").setAttribute("aria-expanded", String(expanded));
-  $("expand").textContent = expanded ? "Show less ?" : "Country details ?";
+  $("expand").textContent = expanded ? "Fewer details ↑" : "Country details ↓";
   if (expanded) {
     more.hidden = false;
     if (selected) refreshPolitics(selected);
-    if (animate) paperMotion(more, true, { detail: true, duration: 310 });
+    if (animate) unfoldDetail(more, true);
   } else if (animate && !more.hidden) {
-    paperMotion(more, false, {
-      detail: true,
-      duration: 230,
-      done: () => {
-        more.hidden = true;
-      },
-    });
+    unfoldDetail(more, false, () => (more.hidden = true));
   } else more.hidden = true;
 }
 function dismissProfile() {
   const profile = $("profile");
-  selected = null;
-  if (width) drawBorders();
+  if (selected) {
+    selected = null;
+    outlineDirty = true;
+  }
   if (profile.hidden || profile.inert) return;
   profile.inert = true;
-  paperMotion(profile, false, {
-    duration: 280,
-    done() {
-      profile.hidden = true;
-      profile.inert = false;
-      expandProfile(false, false);
-    },
+  rollScroll(profile, false, () => {
+    profile.hidden = true;
+    profile.inert = false;
+    expandProfile(false, false);
   });
 }
 function makeFacts(id, rows) {
@@ -646,10 +1705,11 @@ function showProfile(item) {
   renderPolitics(d, politicalCache.get(d.qid) || d);
   expandProfile(false, false);
   const profile = $("profile");
+  const wasOpen = !profile.hidden && !profile.inert;
   profile.hidden = profile.inert = false;
-  paperMotion(profile, true);
+  if (wasOpen) refreshScroll(profile);
+  else rollScroll(profile, true);
 }
-
 function renderPolitics(d, politics) {
   makeFacts("details", [
     ["Government", politics.government.join(", ")],
@@ -703,8 +1763,7 @@ async function refreshPolitics(item) {
       ["P35", "P1906", "Head of state"],
       ["P6", "P1313", "Head of government"],
     ]) {
-      const names = values.get(role) || [];
-      for (const name of names) {
+      for (const name of values.get(role) || []) {
         if (!leaders.some((entry) => entry[1] === name))
           leaders.push([[...(values.get(office) || [])][0] || title, name]);
       }
@@ -721,7 +1780,7 @@ async function refreshPolitics(item) {
     politicalCache.set(d.qid, fresh);
     if (selected === item) renderPolitics(d, fresh);
   } catch {
-    /* The bundled profile remains available when Wikidata is offline. */
+    /* The bundled profile stays in place when Wikidata is offline. */
   } finally {
     clearTimeout(timer);
   }

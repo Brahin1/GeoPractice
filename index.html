@@ -6,22 +6,32 @@
       name="viewport"
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
-    <meta name="theme-color" content="#f7f3e8" />
+    <meta name="theme-color" content="#3b2a1c" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <link rel="manifest" href="atlas.webmanifest" />
     <link rel="icon" href="compass.svg" />
     <link rel="apple-touch-icon" href="assets/icon.png" />
+    <link rel="preload" href="assets/fonts/fell.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="assets/fonts/fell-sc.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="style.css" />
     <title>Field Atlas · Interactive world atlas</title>
   </head>
   <body class="on-home">
     <main id="mapPage" inert aria-label="World atlas">
-      <canvas
-        id="map"
-        tabindex="0"
-        aria-label="Interactive world map. Use arrow keys to pan, plus and minus to zoom, or search for a country."
-      ></canvas>
-      <canvas id="outline" aria-hidden="true"></canvas>
+      <div id="stage">
+        <canvas id="sea" aria-hidden="true"></canvas>
+        <canvas
+          id="map"
+          tabindex="0"
+          aria-label="Interactive world map. Drag to pan, scroll or pinch to zoom, use arrow keys and plus or minus, or search for a country."
+        ></canvas>
+        <div id="folds" aria-hidden="true"></div>
+        <canvas id="ships" aria-hidden="true"></canvas>
+        <canvas id="outline" aria-hidden="true"></canvas>
+        <canvas id="labels" aria-hidden="true"></canvas>
+      </div>
+      <div id="vignette" aria-hidden="true"></div>
+      <div id="clouds" hidden aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
       <header class="mapbar">
         <button id="home" class="brand">
           <img src="compass.svg" alt="" /> Home
@@ -39,8 +49,14 @@
         <button id="practice" class="pill">Practice</button>
       </header>
       <div id="location">
-        <span id="view">World view</span> · <span id="level">1×</span>
+        <span id="view">The Known World</span> · <span id="level">1×</span>
       </div>
+      <div id="scalebar" aria-hidden="true">
+        <i></i><span>0</span><b>1,000</b><em>English miles</em>
+      </div>
+      <div id="banner" aria-hidden="true"><small></small><b></b></div>
+      <output id="score" hidden></output>
+      <div id="debug" hidden></div>
       <div class="controls">
         <button id="plus" aria-label="Zoom in">+</button
         ><button id="minus" aria-label="Zoom out">−</button
@@ -48,6 +64,8 @@
       </div>
       <output id="message" aria-live="polite"></output>
       <aside id="profile" hidden aria-labelledby="countryName">
+        <i class="roller top" aria-hidden="true"></i>
+        <i class="roller bottom" aria-hidden="true"></i>
         <div id="profileBody">
           <button id="closeProfile" aria-label="Close country profile">
             ×
@@ -108,12 +126,15 @@
           </section>
         </div>
         <footer><span>Cartography · Natural Earth</span></footer>
+        <div id="loadBar" aria-hidden="true"></div>
         <output id="loadStatus" aria-live="polite">Preparing atlas…</output>
       </div>
     </section>
     <script src="assets/d3.js"></script>
     <script src="assets/topojson.js"></script>
     <script src="art.js"></script>
+    <script src="sea.js"></script>
+    <script src="printer.js"></script>
     <script src="paper-motion.js"></script>
     <script src="atlas.js"></script>
   </body>
