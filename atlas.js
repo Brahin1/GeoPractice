@@ -70,6 +70,7 @@ let lastMotion = 0;
 let mapActive = false;
 
 /* ---------- art ---------- */
+const ramp = (v, a, b) => Math.max(0, Math.min(1, (v - a) / (b - a)));
 const stock = paperStock();
 const sea = (() => {
   try {
