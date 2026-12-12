@@ -72,11 +72,15 @@ let mapActive = false;
 /* ---------- art ---------- */
 const ramp = (v, a, b) => Math.max(0, Math.min(1, (v - a) / (b - a)));
 const stock = paperStock();
+let seaNote = "";
 const sea = (() => {
   try {
-    return createSea($("sea"), stock);
+    const made = createSea($("sea"), stock);
+    if (!made) seaNote = " · no WebGL";
+    return made;
   } catch (error) {
     console.warn("Animated sea unavailable", error);
+    seaNote = ` · sea: ${String(error.message || error).slice(0, 160)}`;
     return null;
   }
 })();
@@ -1112,7 +1116,7 @@ function frame(now) {
       stats.fps = Math.round((stats.frames * 1000) / (now - stats.last));
       stats.frames = 0;
       stats.last = now;
-      $("debug").textContent = `${stats.fps} fps · frame ${stats.draw.toFixed(1)}ms · ${tiles.size} tiles · ${stats.tiles} printed · ${tilesInFlight} printing`;
+      $("debug").textContent = `${stats.fps} fps · frame ${stats.draw.toFixed(1)}ms · ${tiles.size} tiles · ${stats.tiles} printed · ${tilesInFlight} printing${seaNote}`;
     }
   }
 }

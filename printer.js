@@ -331,7 +331,8 @@ function createPrinter(send, inWorker) {
     pen.lineWidth = 0.75 * u;
     for (const c of shown) pen.stroke(land(c));
     pen.strokeStyle = "#3a2f23";
-    pen.lineWidth = 1.2 * u;
+    // Thin at world scale, where island chains would clot into ink blots.
+    pen.lineWidth = (0.6 + 0.6 * ramp(detail, 1.3, 3.5)) * u;
     for (const c of shown) {
       const coast = hi && c.hi ? c.hi.land : c.coast;
       if (coast) pen.stroke(coast);
