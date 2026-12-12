@@ -603,7 +603,12 @@ function drawLabels() {
     const span = Math.max(r - l, b - t) * k;
     if (span > width * 2.6 && detail > 4) continue;
     const [x, y] = at(c.point);
-    const size = Math.min(30, 10.5 + Math.sqrt(detail) * 2.3 + (c.threshold < 0.5 ? 2 : 0));
+    // Small states get small lettering, so Monaco never outshouts France.
+    const fit = Math.min(1, Math.sqrt(span / 110));
+    const size = Math.max(
+      9.5,
+      Math.min(30, 10.5 + Math.sqrt(detail) * 2.3 + (c.threshold < 0.5 ? 2 : 0)) * fit,
+    );
     if (text(c.name.toUpperCase(), x, y, size, "FellSC, Georgia, serif", "#352a1e", "#f3e7cbd0", alpha, size * 0.14))
       drawn.add(c.name);
   }
