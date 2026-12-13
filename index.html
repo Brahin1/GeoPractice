@@ -23,7 +23,7 @@
         <canvas
           id="map"
           tabindex="0"
-          aria-label="Interactive world map. Drag to pan, scroll or pinch to zoom, use arrow keys and plus or minus, or search for a country."
+          aria-label="Interactive world map. Drag to pan, scroll or pinch to zoom, use arrow keys and plus or minus, or search for any place."
         ></canvas>
         <div id="folds" aria-hidden="true"></div>
         <canvas id="ships" aria-hidden="true"></canvas>
@@ -36,16 +36,25 @@
         <button id="home" class="brand">
           <img src="compass.svg" alt="" /> Home
         </button>
-        <form id="search">
+        <form id="search" role="search" autocomplete="off">
           <input
             id="query"
-            type="search"
-            list="countries"
-            placeholder="Find a country…"
-            aria-label="Find a country"
-          /><datalist id="countries"></datalist
+            type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="false"
+            aria-controls="results"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+            enterkeyhint="search"
+            placeholder="Find a place…"
+            aria-label="Find a place"
+          /><button id="clearQuery" type="button" aria-label="Clear search" hidden>×</button
           ><button aria-label="Search">⌕</button>
         </form>
+        <ul id="results" role="listbox" aria-label="Places" hidden></ul>
         <button id="practice" class="pill">Practice</button>
       </header>
       <div id="location">
