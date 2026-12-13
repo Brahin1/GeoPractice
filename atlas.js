@@ -863,7 +863,15 @@ function drawLabels() {
   const k = transform.k,
     detail = k / base;
   const fits = makeLabeler();
-  const drawn = new Set();
+  // Names already lettered, kept apart so a town called New York still shows
+  // beside the state of New York.
+  const drawn = new Set(),
+    towns = new Set(),
+    regionsDrawn = new Set();
+  // While a big country's own states are being lettered, its name goes on
+  // faintly underneath them instead of taking their room.
+  const regionAlpha = ramp(detail, 2.8, 4);
+  let ghost = false;
   anchorBudget = performance.now() + 3;
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
@@ -877,7 +885,7 @@ function drawLabels() {
     const left = align === "left" ? x : x - w / 2;
     if (left < 2 || left + w > width - 2 || y - size / 2 < 2 || y + size / 2 > height - 2)
       return false;
-    if (!fits((symbol ? x - 12 : left) - 2, y - size * 0.55, left + w + 2, y + size * 0.55))
+    if (!ghost && !fits((symbol ? x - 12 : left) - 2, y - size * 0.55, left + w + 2, y + size * 0.55))
       return false;
     ctx.textAlign = align;
     ctx.globalAlpha = Math.min(1, alpha);
@@ -896,7 +904,7 @@ function drawLabels() {
     // A town found by search is always lettered, whatever the zoom.
     const [x, y] = at(pinned.point);
     if (text(pinned.name, x + 22, y, 15, "Fell, Georgia, serif", "#7a2a17", "#f4e9d0f0", 1, 0.4, "left"))
-      drawn.add(pinned.name);
+      towns.add(pinned.name);
   }
 
   // Country names go down biggest first, so a large country never loses its
@@ -950,10 +958,12 @@ function drawLabels() {
     let alpha = ramp(ratio, need - 0.06, need);
     if (isSmall) alpha = Math.max(ramp(ratio, 0.2, 0.32), ramp(detail, c.threshold - 0.35, c.threshold));
     if (alpha <= 0.02) return;
+    const lettered =
+      !isSmall && regionAlpha > 0 && span > 220 && (c.hi?.regions.length > 0 || c.key === "united-states-of-america");
     const tryAt = ([px, py], primary) => {
       let [x, y] = at([px, py]);
       // Up close, step the name aside rather than letter it over the capital.
-      const capital = primary && detail >= 3 && c.hi?.cities.find((v) => v.kind === 2);
+      const capital = primary && !lettered && detail >= 3 && c.hi?.cities.find((v) => v.kind === 2);
       if (capital) {
         // Only when the capital's dot or name would sit under the lettering.
         const [cx, cy] = at(capital.point);
@@ -961,7 +971,11 @@ function drawLabels() {
         if (Math.abs(cy - y) < size * 0.6 + 8 && cx > x - half - 60 && cx < x + half)
           y = cy + (cy > y ? -1 : 1) * (size * 0.6 + 10);
       }
-      return text(name, x, y, size, countryFont, "#2a2016", "#f3e7cbe0", alpha, track);
+      if (!lettered) return text(name, x, y, size, countryFont, "#2a2016", "#f3e7cbe0", alpha, track);
+      ghost = true;
+      const ok = text(name, x, y, size, countryFont, "#3a2c1e", "#f3e7cb40", alpha * (1 - regionAlpha * 0.55), track * 1.6);
+      ghost = false;
+      return ok;
     };
     // The name's own spot, in the heart of the country, always comes first.
     if (tryAt(c.point, true)) {
@@ -1051,12 +1065,12 @@ function drawLabels() {
   const drawCity = (city) => {
     const [x, y] = at(city.point);
     if (x < -10 || y < -10 || x > width + 10 || y > height + 10) return;
-    if (drawn.has(city.name)) return;
+    if (towns.has(city.name)) return;
     const alpha = ramp(detail, city.threshold, city.threshold * 1.3);
     const capital = city.kind === 2,
       seat = city.kind === 1;
     const big = capital || city.pop > 1e6;
-    const size = capital ? 13.5 : seat || big ? 12.5 : 11.5;
+    const size = capital ? 13.5 : seat || big ? 12 : 11.5;
     const font = "Fell, Georgia, serif";
     const track = capital ? 0.4 : 0.2;
     const color = capital ? "#7a2a17" : "#33291e";
@@ -1074,7 +1088,7 @@ function drawLabels() {
         text(city.name, x - w / 2, y - size - 2, size, font, color, "#f4e9d0d0", a, track, "left", mark) ||
         text(city.name, x - w / 2, y + size + 2, size, font, color, "#f4e9d0d0", a, track, "left", mark);
     }
-    if (ok) drawn.add(city.name);
+    if (ok) towns.add(city.name);
   };
   // The order of importance: country names, national capitals, then states
   // and provinces, then their capitals, and only once you have zoomed into a
@@ -1084,7 +1098,6 @@ function drawLabels() {
   for (const [c, span, w, h] of small) countryLabel(c, span, w, h, true);
 
   // States and provinces in italic.
-  const regionAlpha = ramp(detail, 2.8, 4);
   if (regionAlpha > 0) {
     const labels = [];
     let usLoaded = false;
@@ -1100,7 +1113,7 @@ function drawLabels() {
     if (!usLoaded) for (const st of states) labels.push(st);
     labels.sort((a, b) => (a.rank || 0) - (b.rank || 0) || b.area - a.area);
     for (const r of labels) {
-      if (drawn.has(r.name)) continue;
+      if (regionsDrawn.has(r.name)) continue;
       const [x, y] = at(r.point);
       if (x < -200 || y < -30 || x > width + 200 || y > height + 30) continue;
       // Small states get smaller lettering, so Rhode Island fits.
@@ -1113,8 +1126,8 @@ function drawLabels() {
       // A name may spill a little past its borders, but not run across the
       // neighbours.
       if (measure(font, size * 0.14, r.name) > span * 1.7) continue;
-      if (text(r.name, x, y, size, "italic Fell, Georgia, serif", "#56402a", "#f2e6c8d8", regionAlpha, size * 0.14))
-        drawn.add(r.name);
+      if (text(r.name, x, y, size, "italic Fell, Georgia, serif", "#4a3522", "#f2e6c8e0", regionAlpha, size * 0.14))
+        regionsDrawn.add(r.name);
     }
   }
   // A town other than a capital waits until its state fills a good part of
@@ -1125,9 +1138,14 @@ function drawLabels() {
     const span = Math.sqrt(city.region.area) * k;
     return span >= room * (city.pop >= 3e6 ? 0.3 : city.pop >= 1e6 ? 0.38 : 0.5);
   };
+  // A state capital needs its state's name on the map first, or the state to
+  // be big enough to hold both, so Mexico or Peru at country scale shows its
+  // states rather than a scatter of capitals.
+  const seatShows = (city) =>
+    !city.region || regionsDrawn.has(city.region.name) || Math.sqrt(city.region.area) * k >= 90;
   for (; i < list.length; i++) {
     const city = list[i];
-    if (city.kind === 1 || zoomedInto(city)) drawCity(city);
+    if (city.kind === 1 ? seatShows(city) : zoomedInto(city)) drawCity(city);
   }
 
   // Named lakes.
