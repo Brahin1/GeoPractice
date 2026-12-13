@@ -1091,7 +1091,7 @@ function drawLabels() {
       if (c.key === "united-states-of-america") usLoaded = true;
       for (const r of c.hi.regions) {
         const area = r.area * k * k;
-        if (area < 4800 || area > width * height * 3) continue;
+        if (area < 900 || area > width * height * 3) continue;
         labels.push(r);
       }
     }
@@ -1102,8 +1102,15 @@ function drawLabels() {
       const [x, y] = at(r.point);
       if (x < -200 || y < -30 || x > width + 200 || y > height + 30) continue;
       // Small states get smaller lettering, so Rhode Island fits.
-      const fit = Math.min(1, Math.sqrt((Math.sqrt(r.area) * k) / 120));
-      const size = Math.max(10.5, Math.min(18, 11.5 + Math.sqrt(detail) * 1.05) * fit);
+      const span = Math.sqrt(r.area) * k;
+      const fit = Math.min(1, Math.sqrt(span / 120));
+      const size = Math.max(10, Math.min(18, 11.5 + Math.sqrt(detail) * 1.05) * fit);
+      const font = "italic " + size.toFixed(1) + "px Fell, Georgia, serif";
+      ctx.font = font;
+      if (spacing) ctx.letterSpacing = (size * 0.14).toFixed(1) + "px";
+      // A name may spill a little past its borders, but not run across the
+      // neighbours.
+      if (measure(font, size * 0.14, r.name) > span * 1.7) continue;
       if (text(r.name, x, y, size, "italic Fell, Georgia, serif", "#56402a", "#f2e6c8d8", regionAlpha, size * 0.14))
         drawn.add(r.name);
     }
