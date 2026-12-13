@@ -21,7 +21,21 @@ const projection = d3
   .scale(960 / (2 * Math.PI))
   .translate([480, 240]);
 const path = d3.geoPath(projection);
-const debug = new URLSearchParams(location.search).has("debug");
+const bench = new URLSearchParams(location.search).has("bench");
+const debug = bench || new URLSearchParams(location.search).has("debug");
+// With ?debug, each frame's work is timed by part, so lag can be traced.
+const prof = { parts: {}, frames: 0, worst: 0, last: 0, long: 0 };
+const tick = (name, t0) => {
+  const t = performance.now();
+  prof.parts[name] = (prof.parts[name] || 0) + t - t0;
+  return t;
+};
+if (debug && typeof PerformanceObserver !== "undefined")
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) prof.long += e.duration;
+    }).observe({ type: "longtask", buffered: true });
+  } catch {}
 if (debug)
   addEventListener("error", (e) => {
     const out = $("loadStatus");
@@ -1391,14 +1405,21 @@ function updateScaleBar() {
 }
 
 /* ---------- loop ---------- */
-const stats = { frames: 0, tiles: 0, print: 0, draw: 0, last: performance.now(), fps: 0 };
+const stats = { frames: 0, tiles: 0, print: 0, draw: 0, last: performance.now(), fps: 0, seen: {}, seenFrames: 0 };
 let lastSea = 0;
 let lastKey = "";
 let settledOnce = false;
 function frame(now) {
   requestAnimationFrame(frame);
+  if (debug) {
+    if (prof.last) prof.worst = Math.max(prof.worst, now - prof.last);
+    prof.last = now;
+    prof.frames++;
+  }
+  let t = performance.now();
   stepWheel(now);
   stepInertia(now);
+  if (debug) t = tick("camera", t);
   const key = transform.x + "," + transform.y + "," + transform.k;
   const moved = key !== lastKey;
   lastKey = key;
@@ -1408,7 +1429,9 @@ function frame(now) {
     sea.render(transform, transform.k / base, animate ? now / 1000 : 12, MAP, SHEET_PAD);
     lastSea = now;
   }
+  if (debug) t = tick("sea", t);
   if (moved || animate) drawShips(animate ? now : 4000);
+  if (debug) t = tick("ships", t);
   if (!countries || !width) return;
   if (needsDraw || moved) {
     needsDraw = false;
@@ -1419,8 +1442,10 @@ function frame(now) {
     }
     ctx = tileCtx;
     drawTiles();
+    if (debug) t = tick("tiles", t);
     ctx = labelCtx;
     drawLabels();
+    if (debug) t = tick("labels", t);
     ctx = tileCtx;
     stats.draw = performance.now() - t0;
     updateFolds();
@@ -1428,6 +1453,7 @@ function frame(now) {
     updatePlace(false);
     requestDetail();
     outlineDirty = true;
+    if (debug) t = tick("other", t);
   }
   const settled = now - lastMotion > 220 && !wheelGoal && !inertia;
   if (settled && !settledOnce) {
@@ -1441,12 +1467,21 @@ function frame(now) {
     drawOutline(now);
   }
   if (debug) {
+    t = tick("outline", t);
     stats.frames++;
     if (now - stats.last > 500) {
       stats.fps = Math.round((stats.frames * 1000) / (now - stats.last));
       stats.frames = 0;
       stats.last = now;
-      $("debug").textContent = `${stats.fps} fps · frame ${stats.draw.toFixed(1)}ms · ${tiles.size} tiles · ${stats.tiles} printed · ${tilesInFlight} printing${seaNote}`;
+      const parts = Object.entries(prof.parts)
+        .map(([name, ms]) => [name, (ms - (stats.seen[name] || 0)) / Math.max(1, prof.frames - stats.seenFrames)])
+        .filter(([, ms]) => ms >= 0.05)
+        .map(([name, ms]) => name + " " + ms.toFixed(1))
+        .join(" ");
+      stats.seen = { ...prof.parts };
+      stats.seenFrames = prof.frames;
+      if (!bench)
+        $("debug").textContent = `${stats.fps} fps · ${parts} ms · ${tiles.size} tiles · ${stats.tiles} printed · ${tilesInFlight} printing${seaNote}`;
     }
   }
 }
@@ -2306,6 +2341,11 @@ async function start() {
     })
     .catch(() => {});
   if (debug) $("debug").hidden = false;
+  if (bench) {
+    const script = document.createElement("script");
+    script.src = "bench.js";
+    document.body.append(script);
+  }
 }
 start().catch((err) => {
   console.error(err);
