@@ -364,7 +364,7 @@ function createPrinter(send, inWorker) {
       pen.clip();
       for (const [lon, lat, size] of ROSES) {
         const [x, y] = projection([lon, lat]);
-        if (x + 1200 < box[0] && x - 1200 > box[2]) continue;
+        if (x + 1200 < box[0] || x - 1200 > box[2]) continue;
         pen.lineWidth = 0.5 * u;
         for (let i = 0; i < 32; i++) {
           const a = (i * Math.PI) / 16;

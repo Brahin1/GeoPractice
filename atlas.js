@@ -498,7 +498,11 @@ function drawTiles() {
   const y0 = Math.max(Math.floor(-edge / size), Math.floor(my0 / size)),
     y1 = Math.min(Math.floor((MAP[1] + edge) / size), Math.floor(my1 / size));
   tilesInFlight = printers.reduce((n, p) => n + p.busy, 0);
-  if (printerReady && tilesInFlight < maxInFlight) {
+  // Mid-pinch, the scale passes through levels it won't stay at; printing
+  // each of them only keeps the printers busy. Coarser tiles stand in until
+  // the fingers pause.
+  const pinching = performance.now() < padUntil - 300;
+  if (printerReady && !pinching && tilesInFlight < maxInFlight) {
     // Ask first for the tiles of wherever the camera is heading (the end of
     // a glide, a wheel zoom or a flight), then for what is on screen now, and
     // when all is still, for a ring of tiles just beyond the edges.
