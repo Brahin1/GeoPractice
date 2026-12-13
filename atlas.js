@@ -958,8 +958,10 @@ function drawLabels() {
     let alpha = ramp(ratio, need - 0.06, need);
     if (isSmall) alpha = Math.max(ramp(ratio, 0.2, 0.32), ramp(detail, c.threshold - 0.35, c.threshold));
     if (alpha <= 0.02) return;
-    const lettered =
-      !isSmall && regionAlpha > 0 && span > 220 && (c.hi?.regions.length > 0 || c.key === "united-states-of-america");
+    // Only once a typical state is big enough to carry its own name.
+    if (!statesSpan && states?.length) statesSpan = medianSpan(states);
+    const typical = c.hi ? c.hi.regionSpan : c.key === "united-states-of-america" ? statesSpan : 0;
+    const lettered = !isSmall && regionAlpha > 0 && typical * k >= 28;
     const tryAt = ([px, py], primary) => {
       let [x, y] = at([px, py]);
       // Up close, step the name aside rather than letter it over the capital.
@@ -973,7 +975,7 @@ function drawLabels() {
       }
       if (!lettered) return text(name, x, y, size, countryFont, "#2a2016", "#f3e7cbe0", alpha, track);
       ghost = true;
-      const ok = text(name, x, y, size, countryFont, "#3a2c1e", "#f3e7cb40", alpha * (1 - regionAlpha * 0.55), track * 1.6);
+      const ok = text(name, x, y, size, countryFont, "#3a2c1e", "#f3e7cb40", alpha * (1 - regionAlpha * 0.4), track * 1.6);
       ghost = false;
       return ok;
     };
@@ -1694,6 +1696,12 @@ function updateFolds() {
 /* ---------- detail loading ---------- */
 const requested = new Set();
 let detailInFlight = 0;
+// How wide a typical state or province is, in map units.
+function medianSpan(regions) {
+  const spans = regions.map((r) => Math.sqrt(r.area)).sort((a, b) => a - b);
+  return spans.length ? spans[spans.length >> 1] : 0;
+}
+let statesSpan = 0;
 function countryArrived(r) {
   detailInFlight = Math.max(0, detailInFlight - 1);
   const c = countries.find((c) => c.key === r.key);
@@ -1724,6 +1732,7 @@ function countryArrived(r) {
     }
     city.region = best;
   }
+  c.hi.regionSpan = medianSpan(c.hi.regions);
   outlineDirty = true;
   labelsDirty = true;
   staleCountry(c);
