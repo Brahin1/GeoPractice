@@ -2159,6 +2159,7 @@ function setupSearch() {
       return;
     }
     close();
+    setMessage("");
     input.value = entry.name;
     clear.hidden = false;
     input.blur();
@@ -2215,6 +2216,17 @@ function setupSearch() {
     e.preventDefault();
     const q = fold(input.value);
     if (q && !results.length) results = searchPlaces(q);
+    // Typed fast and pressed Enter before the full list of places arrived:
+    // wait for it rather than saying the place isn't there.
+    if (q && gazetteerLoad && !gazetteer.length) {
+      Promise.resolve(gazetteerLoad).catch(() => {}).then(() => {
+        if (fold(input.value) !== q) return;
+        results = searchPlaces(q);
+        active = 0;
+        choose(results[0]);
+      });
+      return;
+    }
     choose(results[active]);
   };
 }
