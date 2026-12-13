@@ -1123,7 +1123,7 @@ function drawLabels() {
   const zoomedInto = (city) => {
     if (!city.region) return detail >= 8 || city.pop >= 1e6;
     const span = Math.sqrt(city.region.area) * k;
-    return span >= room * (city.pop >= 3e6 ? 0.26 : city.pop >= 1e6 ? 0.34 : 0.42);
+    return span >= room * (city.pop >= 3e6 ? 0.3 : city.pop >= 1e6 ? 0.38 : 0.5);
   };
   for (; i < list.length; i++) {
     const city = list[i];
