@@ -107,6 +107,43 @@ let transform = d3.zoomIdentity;
 let needsDraw = false,
   labelsDirty = true;
 let lastMotion = 0;
+// While the map moves, the map and the sea are drawn with fewer pixels and
+// scaled up by the browser; they sharpen as soon as it stops. How few depends
+// on how fast this device turns out to be, so a laptop drawing without a
+// graphics chip stays smooth and a fast phone stays crisp.
+let drawRatio = 1,
+  motionRatio = 1,
+  ratioChanged = 0,
+  motionFrames = 0,
+  motionTime = 0,
+  motionLast = 0;
+function setDrawRatio(r, now) {
+  drawRatio = r;
+  ratioChanged = now;
+  canvas.width = Math.max(1, Math.round(width * r));
+  canvas.height = Math.max(1, Math.round(height * r));
+  sea?.resize(width, height, Math.min(r, 1.5));
+  lastSea = 0;
+  needsDraw = true;
+}
+function adaptResolution(now, moving) {
+  if (moving) {
+    if (motionLast && now - motionLast < 100) {
+      motionFrames++;
+      motionTime += now - motionLast;
+    }
+    motionLast = now;
+    if (motionFrames >= 12 && now - ratioChanged > 500) {
+      const gap = motionTime / motionFrames;
+      if (gap > 21 && motionRatio > 0.5) motionRatio = Math.max(0.5, motionRatio * 0.8);
+      else if (gap < 15 && motionRatio < ratio) motionRatio = Math.min(ratio, motionRatio * 1.2);
+      motionFrames = motionTime = 0;
+    }
+  } else motionLast = 0;
+  const want = moving ? Math.min(ratio, motionRatio) : ratio;
+  if (Math.abs(want - drawRatio) > 0.01 && (!moving || drawRatio === ratio || now - ratioChanged > 500))
+    setDrawRatio(want, now);
+}
 // The view each overlay was last drawn at, so it can ride along as a picture.
 let lastShips = 0,
   labelView = null,
@@ -374,6 +411,8 @@ function resize() {
   }
   labelView = outlineView = null;
   outlineDirty = true;
+  drawRatio = ratio;
+  motionRatio = Math.min(ratio, width * height > 700000 ? 1 : 2);
   sea?.resize(width, height, Math.min(ratio, 1.5));
   const oldBase = base;
   base = Math.min(
@@ -540,7 +579,7 @@ function drawTiles() {
     }
   }
 
-  const snap = (v) => Math.round(v * ratio) / ratio;
+  const snap = (v) => Math.round(v * drawRatio) / drawRatio;
   const blit = (img, sx, sy, sw, sh, a, b, c, d) => {
     const dx = snap(transform.x + a * k),
       dy = snap(transform.y + b * k);
@@ -824,7 +863,15 @@ function drawLabels() {
   const k = transform.k,
     detail = k / base;
   const fits = makeLabeler();
-  const drawn = new Set();
+  // Names already lettered, kept apart so a town called New York still shows
+  // beside the state of New York.
+  const drawn = new Set(),
+    towns = new Set(),
+    regionsDrawn = new Set();
+  // While a big country's own states are being lettered, its name goes on
+  // faintly underneath them instead of taking their room.
+  const regionAlpha = ramp(detail, 2.8, 4);
+  let ghost = false;
   anchorBudget = performance.now() + 3;
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
@@ -838,7 +885,7 @@ function drawLabels() {
     const left = align === "left" ? x : x - w / 2;
     if (left < 2 || left + w > width - 2 || y - size / 2 < 2 || y + size / 2 > height - 2)
       return false;
-    if (!fits((symbol ? x - 12 : left) - 2, y - size * 0.55, left + w + 2, y + size * 0.55))
+    if (!ghost && !fits((symbol ? x - 12 : left) - 2, y - size * 0.55, left + w + 2, y + size * 0.55))
       return false;
     ctx.textAlign = align;
     ctx.globalAlpha = Math.min(1, alpha);
@@ -857,7 +904,7 @@ function drawLabels() {
     // A town found by search is always lettered, whatever the zoom.
     const [x, y] = at(pinned.point);
     if (text(pinned.name, x + 22, y, 15, "Fell, Georgia, serif", "#7a2a17", "#f4e9d0f0", 1, 0.4, "left"))
-      drawn.add(pinned.name);
+      towns.add(pinned.name);
   }
 
   // Country names go down biggest first, so a large country never loses its
@@ -911,10 +958,14 @@ function drawLabels() {
     let alpha = ramp(ratio, need - 0.06, need);
     if (isSmall) alpha = Math.max(ramp(ratio, 0.2, 0.32), ramp(detail, c.threshold - 0.35, c.threshold));
     if (alpha <= 0.02) return;
+    // Only once a typical state is big enough to carry its own name.
+    if (!statesSpan && states?.length) statesSpan = medianSpan(states);
+    const typical = c.hi ? c.hi.regionSpan : c.key === "united-states-of-america" ? statesSpan : 0;
+    const lettered = !isSmall && regionAlpha > 0 && typical * k >= 28;
     const tryAt = ([px, py], primary) => {
       let [x, y] = at([px, py]);
       // Up close, step the name aside rather than letter it over the capital.
-      const capital = primary && detail >= 3 && c.hi?.cities.find((v) => v.kind === 2);
+      const capital = primary && !lettered && detail >= 3 && c.hi?.cities.find((v) => v.kind === 2);
       if (capital) {
         // Only when the capital's dot or name would sit under the lettering.
         const [cx, cy] = at(capital.point);
@@ -922,7 +973,11 @@ function drawLabels() {
         if (Math.abs(cy - y) < size * 0.6 + 8 && cx > x - half - 60 && cx < x + half)
           y = cy + (cy > y ? -1 : 1) * (size * 0.6 + 10);
       }
-      return text(name, x, y, size, countryFont, "#2a2016", "#f3e7cbe0", alpha, track);
+      if (!lettered) return text(name, x, y, size, countryFont, "#2a2016", "#f3e7cbe0", alpha, track);
+      ghost = true;
+      const ok = text(name, x, y, size, countryFont, "#3a2c1e", "#f3e7cb40", alpha * (1 - regionAlpha * 0.4), track * 1.6);
+      ghost = false;
+      return ok;
     };
     // The name's own spot, in the heart of the country, always comes first.
     if (tryAt(c.point, true)) {
@@ -994,60 +1049,57 @@ function drawLabels() {
 
   // Cities from loaded chunks, plus the bundled list where no chunk is loaded.
   const list = [];
-  const loaded = [];
+  const loaded = new Set();
   if (detail >= 2.2)
     for (const c of countries) {
       if (!c.hi || !overlapsView(c.bounds)) continue;
-      loaded.push(c.bounds);
+      loaded.add(c);
       for (const city of c.hi.cities) if (city.threshold <= detail) list.push(city);
     }
   for (const city of cities) {
     if (city.threshold > detail) continue;
-    const p = city.point;
-    if (loaded.some((b) => b[0][0] <= p[0] && p[0] <= b[1][0] && b[0][1] <= p[1] && p[1] <= b[1][1]))
-      continue;
+    // Only the country the town is actually in counts, not any country whose
+    // box reaches it (the box around the United States takes in Havana).
+    if (loaded.size && loaded.has(ownerOf(city))) continue;
     list.push(city);
   }
   list.sort((a, b) => b.rank - a.rank);
   const drawCity = (city) => {
     const [x, y] = at(city.point);
     if (x < -10 || y < -10 || x > width + 10 || y > height + 10) return;
-    if (drawn.has(city.name)) return;
+    if (towns.has(city.name)) return;
     const alpha = ramp(detail, city.threshold, city.threshold * 1.3);
     const capital = city.kind === 2,
       seat = city.kind === 1;
     const big = capital || city.pop > 1e6;
-    const size = capital ? 13.5 : seat || big ? 12.5 : 11.5;
-    if (
-      text(
-        city.name,
-        x + 8,
-        y,
-        size,
-        "Fell, Georgia, serif",
-        capital ? "#7a2a17" : "#33291e",
-        "#f4e9d0d0",
-        Math.max(0.35, alpha),
-        capital ? 0.4 : 0.2,
-        "left",
-        () => townMark(x, y, city.kind, city.pop),
-      )
-    )
-      drawn.add(city.name);
+    const size = capital ? 13.5 : seat || big ? 12 : 11.5;
+    const font = "Fell, Georgia, serif";
+    const track = capital ? 0.4 : 0.2;
+    const color = capital ? "#7a2a17" : "#33291e";
+    const a = Math.max(0.35, alpha);
+    const mark = () => townMark(x, y, city.kind, city.pop);
+    // Capitals try the other side of their dot, then above and below, when
+    // the right is taken (often by their own state's name).
+    let ok = text(city.name, x + 8, y, size, font, color, "#f4e9d0d0", a, track, "left", mark);
+    if (!ok && (capital || seat)) {
+      ctx.font = size.toFixed(1) + "px " + font;
+      if (spacing) ctx.letterSpacing = track + "px";
+      const w = measure(size.toFixed(1) + "px " + font, track, city.name);
+      ok =
+        text(city.name, x - 8 - w, y, size, font, color, "#f4e9d0d0", a, track, "left", mark) ||
+        text(city.name, x - w / 2, y - size - 2, size, font, color, "#f4e9d0d0", a, track, "left", mark) ||
+        text(city.name, x - w / 2, y + size + 2, size, font, color, "#f4e9d0d0", a, track, "left", mark);
+    }
+    if (ok) towns.add(city.name);
   };
+  // The order of importance: country names, national capitals, then states
+  // and provinces, then their capitals, and only once you have zoomed into a
+  // state do its other towns appear. Towns never crowd out a state's name.
   let i = 0;
   for (; i < list.length && list[i].kind === 2; i++) drawCity(list[i]);
   for (const [c, span, w, h] of small) countryLabel(c, span, w, h, true);
-  // Up close the towns outrank the province names; further out only the
-  // great cities do.
-  const before = [],
-    after = [];
-  for (; i < list.length; i++)
-    (detail >= 8 || list[i].pop >= 1e6 ? before : after).push(list[i]);
-  before.forEach(drawCity);
 
-  // Provinces in italic, between capitals and towns.
-  const regionAlpha = ramp(detail, 2.8, 4);
+  // States and provinces in italic.
   if (regionAlpha > 0) {
     const labels = [];
     let usLoaded = false;
@@ -1056,20 +1108,47 @@ function drawLabels() {
       if (c.key === "united-states-of-america") usLoaded = true;
       for (const r of c.hi.regions) {
         const area = r.area * k * k;
-        if (area < 4800 || area > width * height * 3) continue;
+        if (area < 900 || area > width * height * 3) continue;
         labels.push(r);
       }
     }
     if (!usLoaded) for (const st of states) labels.push(st);
     labels.sort((a, b) => (a.rank || 0) - (b.rank || 0) || b.area - a.area);
     for (const r of labels) {
-      if (drawn.has(r.name)) continue;
+      if (regionsDrawn.has(r.name)) continue;
       const [x, y] = at(r.point);
-      const size = Math.min(17, 10.5 + Math.sqrt(detail) * 0.9);
-      text(r.name, x, y, size, "italic " + "Fell, Georgia, serif", "#6a5134", "#f2e6c8a0", regionAlpha * 0.95, size * 0.12);
+      if (x < -200 || y < -30 || x > width + 200 || y > height + 30) continue;
+      // Small states get smaller lettering, so Rhode Island fits.
+      const span = Math.sqrt(r.area) * k;
+      const fit = Math.min(1, Math.sqrt(span / 120));
+      const size = Math.max(10, Math.min(18, 11.5 + Math.sqrt(detail) * 1.05) * fit);
+      const font = "italic " + size.toFixed(1) + "px Fell, Georgia, serif";
+      ctx.font = font;
+      if (spacing) ctx.letterSpacing = (size * 0.14).toFixed(1) + "px";
+      // A name may spill a little past its borders, but not run across the
+      // neighbours.
+      if (measure(font, size * 0.14, r.name) > span * 1.7) continue;
+      if (text(r.name, x, y, size, "italic Fell, Georgia, serif", "#4a3522", "#f2e6c8e0", regionAlpha, size * 0.14))
+        regionsDrawn.add(r.name);
     }
   }
-  after.forEach(drawCity);
+  // A town other than a capital waits until its state fills a good part of
+  // the screen; the biggest cities come a little sooner.
+  const room = Math.min(width, height);
+  const zoomedInto = (city) => {
+    if (!city.region) return detail >= 8 || city.pop >= 1e6;
+    const span = Math.sqrt(city.region.area) * k;
+    return span >= room * (city.pop >= 3e6 ? 0.3 : city.pop >= 1e6 ? 0.38 : 0.5);
+  };
+  // A state capital needs its state's name on the map first, or the state to
+  // be big enough to hold both, so Mexico or Peru at country scale shows its
+  // states rather than a scatter of capitals.
+  const seatShows = (city) =>
+    !city.region || regionsDrawn.has(city.region.name) || Math.sqrt(city.region.area) * k >= 90;
+  for (; i < list.length; i++) {
+    const city = list[i];
+    if (city.kind === 1 ? seatShows(city) : zoomedInto(city)) drawCity(city);
+  }
 
   // Named lakes.
   const water = detail >= 5.6 && hydroDetail ? hydroDetail : hydro;
@@ -1511,6 +1590,8 @@ function frame(now) {
   stepWheel(now);
   stepInertia(now);
   if (debug) t = tick("camera", t);
+  const moving = !!wheelGoal || !!inertia || !!flight || now - lastMotion < 140;
+  adaptResolution(now, moving);
   const key = transform.x + "," + transform.y + "," + transform.k;
   const moved = key !== lastKey;
   lastKey = key;
@@ -1532,11 +1613,10 @@ function frame(now) {
   // (moved and scaled by the compositor) and are only re-lettered every few
   // hundred milliseconds or once the map settles. Lettering every frame was
   // the main cost of a pan or a pinch.
-  const moving = !!wheelGoal || !!inertia || !!flight || now - lastMotion < 140;
   if (needsDraw || moved) {
     needsDraw = false;
     const t0 = performance.now();
-    tileCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    tileCtx.setTransform(drawRatio, 0, 0, drawRatio, 0, 0);
     tileCtx.clearRect(0, 0, width, height);
     ctx = tileCtx;
     drawTiles();
@@ -1616,6 +1696,29 @@ function updateFolds() {
 /* ---------- detail loading ---------- */
 const requested = new Set();
 let detailInFlight = 0;
+// The country a bundled town is in, found once.
+function ownerOf(city) {
+  if (city.owner !== undefined) return city.owner;
+  const [x, y] = city.point;
+  let best = null;
+  for (const c of countries) {
+    const [[l, t], [r, b]] = c.bounds;
+    if (x < l || x > r || y < t || y > b) continue;
+    if (hitContext.isPointInPath(c.shape, x, y)) {
+      best = c;
+      break;
+    }
+    if (!best || (r - l) * (b - t) < (best.bounds[1][0] - best.bounds[0][0]) * (best.bounds[1][1] - best.bounds[0][1]))
+      best = c;
+  }
+  return (city.owner = best);
+}
+// How wide a typical state or province is, in map units.
+function medianSpan(regions) {
+  const spans = regions.map((r) => Math.sqrt(r.area)).sort((a, b) => a - b);
+  return spans.length ? spans[spans.length >> 1] : 0;
+}
+let statesSpan = 0;
 function countryArrived(r) {
   detailInFlight = Math.max(0, detailInFlight - 1);
   const c = countries.find((c) => c.key === r.key);
@@ -1630,6 +1733,23 @@ function countryArrived(r) {
       threshold: cityThreshold(v),
     })),
   };
+  // Which state or province each town is in, so towns can wait until you
+  // zoom into it.
+  for (const city of c.hi.cities) {
+    const [x, y] = city.point;
+    let best = null;
+    for (const r of c.hi.regions) {
+      const [[l, t], [rr, b]] = r.bounds;
+      if (x < l || x > rr || y < t || y > b) continue;
+      if (hitContext.isPointInPath(r.shape, x, y)) {
+        best = r;
+        break;
+      }
+      if (!best || r.area < best.area) best = r;
+    }
+    city.region = best;
+  }
+  c.hi.regionSpan = medianSpan(c.hi.regions);
   outlineDirty = true;
   labelsDirty = true;
   staleCountry(c);
