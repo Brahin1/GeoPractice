@@ -1057,22 +1057,24 @@ function drawLabels() {
       seat = city.kind === 1;
     const big = capital || city.pop > 1e6;
     const size = capital ? 13.5 : seat || big ? 12.5 : 11.5;
-    if (
-      text(
-        city.name,
-        x + 8,
-        y,
-        size,
-        "Fell, Georgia, serif",
-        capital ? "#7a2a17" : "#33291e",
-        "#f4e9d0d0",
-        Math.max(0.35, alpha),
-        capital ? 0.4 : 0.2,
-        "left",
-        () => townMark(x, y, city.kind, city.pop),
-      )
-    )
-      drawn.add(city.name);
+    const font = "Fell, Georgia, serif";
+    const track = capital ? 0.4 : 0.2;
+    const color = capital ? "#7a2a17" : "#33291e";
+    const a = Math.max(0.35, alpha);
+    const mark = () => townMark(x, y, city.kind, city.pop);
+    // Capitals try the other side of their dot, then above and below, when
+    // the right is taken (often by their own state's name).
+    let ok = text(city.name, x + 8, y, size, font, color, "#f4e9d0d0", a, track, "left", mark);
+    if (!ok && (capital || seat)) {
+      ctx.font = size.toFixed(1) + "px " + font;
+      if (spacing) ctx.letterSpacing = track + "px";
+      const w = measure(size.toFixed(1) + "px " + font, track, city.name);
+      ok =
+        text(city.name, x - 8 - w, y, size, font, color, "#f4e9d0d0", a, track, "left", mark) ||
+        text(city.name, x - w / 2, y - size - 2, size, font, color, "#f4e9d0d0", a, track, "left", mark) ||
+        text(city.name, x - w / 2, y + size + 2, size, font, color, "#f4e9d0d0", a, track, "left", mark);
+    }
+    if (ok) drawn.add(city.name);
   };
   // The order of importance: country names, national capitals, then states
   // and provinces, then their capitals, and only once you have zoomed into a
