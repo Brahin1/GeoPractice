@@ -1049,18 +1049,18 @@ function drawLabels() {
 
   // Cities from loaded chunks, plus the bundled list where no chunk is loaded.
   const list = [];
-  const loaded = [];
+  const loaded = new Set();
   if (detail >= 2.2)
     for (const c of countries) {
       if (!c.hi || !overlapsView(c.bounds)) continue;
-      loaded.push(c.bounds);
+      loaded.add(c);
       for (const city of c.hi.cities) if (city.threshold <= detail) list.push(city);
     }
   for (const city of cities) {
     if (city.threshold > detail) continue;
-    const p = city.point;
-    if (loaded.some((b) => b[0][0] <= p[0] && p[0] <= b[1][0] && b[0][1] <= p[1] && p[1] <= b[1][1]))
-      continue;
+    // Only the country the town is actually in counts, not any country whose
+    // box reaches it (the box around the United States takes in Havana).
+    if (loaded.size && loaded.has(ownerOf(city))) continue;
     list.push(city);
   }
   list.sort((a, b) => b.rank - a.rank);
@@ -1696,6 +1696,23 @@ function updateFolds() {
 /* ---------- detail loading ---------- */
 const requested = new Set();
 let detailInFlight = 0;
+// The country a bundled town is in, found once.
+function ownerOf(city) {
+  if (city.owner !== undefined) return city.owner;
+  const [x, y] = city.point;
+  let best = null;
+  for (const c of countries) {
+    const [[l, t], [r, b]] = c.bounds;
+    if (x < l || x > r || y < t || y > b) continue;
+    if (hitContext.isPointInPath(c.shape, x, y)) {
+      best = c;
+      break;
+    }
+    if (!best || (r - l) * (b - t) < (best.bounds[1][0] - best.bounds[0][0]) * (best.bounds[1][1] - best.bounds[0][1]))
+      best = c;
+  }
+  return (city.owner = best);
+}
 // How wide a typical state or province is, in map units.
 function medianSpan(regions) {
   const spans = regions.map((r) => Math.sqrt(r.area)).sort((a, b) => a - b);
