@@ -24,7 +24,7 @@ const path = d3.geoPath(projection);
 const bench = new URLSearchParams(location.search).has("bench");
 const debug = bench || new URLSearchParams(location.search).has("debug");
 // With ?debug, each frame's work is timed by part, so lag can be traced.
-const prof = { parts: {}, frames: 0, worst: 0, last: 0, long: 0 };
+const prof = { parts: {}, frames: 0, worst: 0, last: 0, long: 0, print: 0, prints: 0 };
 const tick = (name, t0) => {
   const t = performance.now();
   prof.parts[name] = (prof.parts[name] || 0) + t - t0;
@@ -104,8 +104,15 @@ const MAP_NAMES = {
 };
 let selected, target, hovered, hoveredRegion;
 let transform = d3.zoomIdentity;
-let needsDraw = false;
+let needsDraw = false,
+  labelsDirty = true;
 let lastMotion = 0;
+// The view each overlay was last drawn at, so it can ride along as a picture.
+let lastShips = 0,
+  labelView = null,
+  labelDrawn = 0,
+  outlineView = null,
+  outlineDrawn = 0;
 let mapActive = false;
 
 /* ---------- art ---------- */
@@ -214,24 +221,63 @@ function zoomToward(k, p, rate) {
   };
   requestDraw();
 }
+// A mouse wheel turns in notches, and each notch glides. A trackpad sends a
+// stream of small steps (a pinch arrives as ctrl + wheel), and those are
+// followed directly, so the map stays under the fingers. Once a gesture looks
+// like a trackpad it stays one, because a quick swipe can send a few large
+// steps that would otherwise read as notches.
+let padUntil = 0,
+  padZoom = null;
 canvas.addEventListener(
   "wheel",
   (e) => {
     e.preventDefault();
-    const delta =
-      -e.deltaY *
-      (e.deltaMode === 1 ? 0.05 : e.deltaMode ? 1 : 0.002) *
-      (e.ctrlKey ? 8 : 1);
+    const now = performance.now();
+    const p = d3.pointer(e, canvas);
+    let dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? height : 1);
+    if (e.ctrlKey) {
+      // Pinch: proportional to how far the fingers moved.
+      padUntil = now + 400;
+      addPadZoom(-dy * 0.012, p);
+      return;
+    }
+    const pad =
+      now < padUntil ||
+      (e.deltaMode === 0 && (e.deltaX !== 0 || !Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < 40));
+    if (pad) {
+      padUntil = now + 400;
+      addPadZoom(-dy * 0.0035, p);
+      return;
+    }
+    // A mouse notch (about 100 pixels in most browsers) zooms by about a quarter.
+    dy = Math.sign(dy) * Math.min(Math.abs(dy), 300);
     const from = wheelGoal ? wheelGoal.k : transform.k;
-    const notched = Math.abs(e.deltaY) >= 50 || e.deltaMode;
-    zoomToward(from * Math.pow(2, delta), d3.pointer(e, canvas), notched ? 10 : 24);
+    zoomToward(from * Math.exp(-dy * 0.0024), p, 13);
   },
   { passive: false },
 );
+// Trackpad steps are gathered and applied once per frame.
+function addPadZoom(log, p) {
+  log = Math.max(-0.4, Math.min(0.4, log));
+  stopInertia();
+  if (wheelGoal) wheelGoal = null;
+  surface.interrupt();
+  if (padZoom) {
+    padZoom.log += log;
+    padZoom.p = p;
+  } else padZoom = { log, p };
+}
 canvas.addEventListener("dblclick", (e) => {
   zoomToward(transform.k * (e.shiftKey ? 0.45 : 2.2), d3.pointer(e, canvas), 8);
 });
 function stepWheel(now) {
+  if (padZoom) {
+    const [lo, hi] = zoom.scaleExtent();
+    const k = Math.max(lo, Math.min(hi, transform.k * Math.exp(padZoom.log)));
+    const p = padZoom.p;
+    padZoom = null;
+    if (k !== transform.k) surface.call(zoom.scaleTo, k, p);
+  }
   if (!wheelGoal) return;
   const dt = Math.min(50, now - wheelGoal.last) / 1000;
   wheelGoal.last = now;
@@ -326,6 +372,8 @@ function resize() {
     c.width = Math.round(width * ratio);
     c.height = Math.round(height * ratio);
   }
+  labelView = outlineView = null;
+  outlineDirty = true;
   sea?.resize(width, height, Math.min(ratio, 1.5));
   const oldBase = base;
   base = Math.min(
@@ -344,6 +392,11 @@ function resize() {
   requestDraw();
 }
 function requestDraw() {
+  needsDraw = true;
+  labelsDirty = true;
+}
+// New tiles only need the map layer redrawn, not the names.
+function requestTiles() {
   needsDraw = true;
 }
 
@@ -365,7 +418,7 @@ function tileKey(z, x, y) {
 }
 function markStale(test) {
   for (const tile of tiles.values()) if (test(tile)) tile.stale = true;
-  requestDraw();
+  requestTiles();
 }
 function dropTile(tile) {
   tiles.delete(tile.key);
@@ -404,6 +457,7 @@ function requestTile(z, tx, ty) {
   tile.stale = false;
   tile.pending = true;
   tile.ver++;
+  tile.by = printer;
   printer.busy++;
   printer.post({
     type: "tile",
@@ -416,7 +470,11 @@ function requestTile(z, tx, ty) {
   });
   return true;
 }
-function tileArrived({ key, image }) {
+function tileArrived({ key, image, ms }) {
+  if (debug && ms) {
+    prof.print += ms;
+    prof.prints++;
+  }
   const tile = tiles.get(key);
   if (!tile) return image?.close?.();
   tile.pending = false;
@@ -424,7 +482,7 @@ function tileArrived({ key, image }) {
   tile.image = image;
   tile.ready = true;
   stats.tiles++;
-  requestDraw();
+  requestTiles();
 }
 function drawTiles() {
   tileClock++;
@@ -533,7 +591,7 @@ function drawTiles() {
             }
         }
     }
-  if (missing) requestDraw();
+  if (missing) requestTiles();
   evictTiles();
 }
 
@@ -631,8 +689,10 @@ function fromPrinter(data, printer) {
       tileArrived(data);
       break;
     case "country":
+      // The second worker to learn a country only reprints its own tiles;
+      // reprinting every tile again here was a burst of needless work.
       if (arrived(data.result.key)) countryArrived(data.result);
-      else staleCountry(countries.find((c) => c.key === data.result.key));
+      else staleCountry(countries.find((c) => c.key === data.result.key), printer);
       break;
     case "hydro":
       if (arrived("hydro")) {
@@ -643,7 +703,7 @@ function fromPrinter(data, printer) {
         detailInFlight = Math.max(0, detailInFlight - 1);
         outlineDirty = true;
       }
-      markStale((t) => tileScale(t.z) / base >= 5.6);
+      markStale((t) => tileScale(t.z) / base >= 5.6 && (arrivals.get("hydro") === 1 || t.by === printer));
       break;
     case "error":
       console.warn("Printer:", data.of, data.key || "", data.error);
@@ -688,7 +748,7 @@ let anchorBudget = 0;
 function anchorsOf(c) {
   if (c.anchors !== undefined) return c.anchors;
   if (performance.now() > anchorBudget) {
-    requestDraw();
+    labelsDirty = true;
     return null;
   }
   const [[l, t], [r, b]] = c.main;
@@ -803,6 +863,32 @@ function drawLabels() {
   // tries other points inside the country.
   const small = [];
   const countryFont = "FellSC, Georgia, serif";
+  // Ringed islands, with their names beside them once there is room.
+  const ringed = [];
+  // Smaller rings at world scale, so island clusters don't run together.
+  const r = 4 + 2 * ramp(detail, 1, 1.8);
+  // Biggest first; where rings would pile up (the Lesser Antilles at world
+  // scale), the smaller ones wait until you zoom in.
+  for (let i = islandStates.length - 1; i >= 0; i--) {
+    const c = islandStates[i];
+    const a = ringAlpha(c);
+    if (a <= 0.02) continue;
+    const [x, y] = at(c.point);
+    if (x < -12 || y < -12 || x > width + 12 || y > height + 12) continue;
+    if (target !== c && !fits(x - r - 2, y - r - 2, x + r + 2, y + r + 2)) continue;
+    ctx.globalAlpha = a * (target === c ? 0 : 1);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "#3a2b1c";
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = 0.6;
+    ctx.beginPath();
+    ctx.arc(x, y, r + 2.2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ringed.push([c, x, y, a]);
+  }
   const countryLabel = (c, span, w, h, isSmall) => {
     // Small states get small lettering, so Monaco never outshouts France.
     const fit = Math.min(1, Math.sqrt(span / 110));
@@ -826,34 +912,40 @@ function drawLabels() {
       // Up close, step the name aside rather than letter it over the capital.
       const capital = primary && detail >= 3 && c.hi?.cities.find((v) => v.kind === 2);
       if (capital) {
+        // Only when the capital's dot or name would sit under the lettering.
         const [cx, cy] = at(capital.point);
         const half = tw / 2 + 4;
-        if (Math.abs(cy - y) < 26 && cx > x - half - 70 && cx < x + half) y = cy + (cy > y ? -30 : 30);
+        if (Math.abs(cy - y) < size * 0.6 + 8 && cx > x - half - 60 && cx < x + half)
+          y = cy + (cy > y ? -1 : 1) * (size * 0.6 + 10);
       }
       return text(name, x, y, size, countryFont, "#2a2016", "#f3e7cbe0", alpha, track);
     };
-    const anchors = [c.point];
-    if (c.lastAnchor) anchors.unshift(c.lastAnchor);
-    for (const p of anchors)
-      if (tryAt(p, p === c.point)) {
-        c.lastAnchor = p === c.point ? null : p;
-        drawn.add(c.name);
-        return;
-      }
-    // Other points inside the country, nearest the middle of the screen first.
-    const spare = anchorsOf(c);
-    if (!spare) return;
-    const mx = width / 2,
-      my = height / 2;
+    // The name's own spot, in the heart of the country, always comes first.
+    if (tryAt(c.point, true)) {
+      c.lastAnchor = null;
+      drawn.add(c.name);
+      return;
+    }
+    // If that is taken or off screen, the spot it used last time (so names
+    // don't hop about while you pan), then other points inside the country,
+    // nearest the middle of the part you can see.
+    const [[l0, t0], [r0, b0]] = c.main;
+    const [vl, vt] = at([l0, t0]),
+      [vr, vb] = at([r0, b0]);
+    const mx = (Math.max(0, vl) + Math.min(width, vr)) / 2,
+      my = (Math.max(0, vt) + Math.min(height, vb)) / 2;
+    const unit = Math.max(1, Math.min(width, height) * 0.08);
     const shown = [];
-    for (const a of spare) {
-      if (a === c.lastAnchor) continue;
+    if (c.lastAnchor) shown.push([-Infinity, c.lastAnchor]);
+    const spare = anchorsOf(c);
+    for (const a of spare || []) {
+      if (a.point === c.lastAnchor) continue;
       const [x, y] = at(a.point);
       if (x < 20 || y < 12 || x > width - 20 || y > height - 12) continue;
-      shown.push([Math.hypot(x - mx, y - my) - a.depth * 40, a.point]);
+      shown.push([Math.hypot(x - mx, y - my) - a.depth * unit, a.point]);
     }
     shown.sort((a, b) => a[0] - b[0]);
-    for (const [, point] of shown.slice(0, 6))
+    for (const [, point] of shown.slice(0, 7))
       if (tryAt(point, false)) {
         c.lastAnchor = point;
         drawn.add(c.name);
@@ -881,29 +973,6 @@ function drawLabels() {
     text(name, x, y, size, "Fell, Georgia, serif", "#33545a", "#c9d8d0a0", oceanAlpha * 0.85, Math.min(10, 3 + detail * 1.6));
   }
 
-  // Ringed islands, with their names beside them once there is room.
-  const ringed = [];
-  // Smaller rings at world scale, so island clusters don't run together.
-  const r = 4 + 2 * ramp(detail, 1, 1.8);
-  for (const c of islandStates) {
-    const a = ringAlpha(c);
-    if (a <= 0.02) continue;
-    const [x, y] = at(c.point);
-    if (x < -12 || y < -12 || x > width + 12 || y > height + 12) continue;
-    ctx.globalAlpha = a * (target === c ? 0 : 1);
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "#3a2b1c";
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.lineWidth = 0.6;
-    ctx.beginPath();
-    ctx.arc(x, y, r + 2.2, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    fits(x - r - 3, y - r - 3, x + r + 3, y + r + 3);
-    ringed.push([c, x, y, a]);
-  }
   const nameAlpha = ramp(detail, 1.15, 1.5);
   for (const [c, x, y, a] of ringed) {
     if (target === c || a < 0.5) continue;
@@ -1405,6 +1474,24 @@ function updateScaleBar() {
 }
 
 /* ---------- loop ---------- */
+const sameView = (v) => v.x === transform.x && v.y === transform.y && v.k === transform.k;
+// Whether a layer drawn at view v has been stretched or slid too far to keep
+// showing as a picture, or kept too long.
+function drifted(v, age, maxAge) {
+  const s = transform.k / v.k;
+  if (Math.abs(Math.log(s)) > 0.22 || age > maxAge) return true;
+  const dx = transform.x - v.x * s,
+    dy = transform.y - v.y * s;
+  return Math.abs(dx) > width * 0.3 || Math.abs(dy) > height * 0.3;
+}
+function shiftLayer(el, v) {
+  if (!v) {
+    if (el.style.transform) el.style.transform = "";
+    return;
+  }
+  const s = transform.k / v.k;
+  el.style.transform = `matrix(${s},0,0,${s},${transform.x - v.x * s},${transform.y - v.y * s})`;
+}
 const stats = { frames: 0, tiles: 0, print: 0, draw: 0, last: performance.now(), fps: 0, seen: {}, seenFrames: 0 };
 let lastSea = 0;
 let lastKey = "";
@@ -1430,29 +1517,47 @@ function frame(now) {
     lastSea = now;
   }
   if (debug) t = tick("sea", t);
-  if (moved || animate) drawShips(animate ? now : 4000);
+  // Ships sail at the sea's pace too, unless the map itself is moving.
+  if (moved || (animate && now - lastShips > 31) || !lastShips) {
+    drawShips(animate ? now : 4000);
+    lastShips = now;
+  }
   if (debug) t = tick("ships", t);
   if (!countries || !width) return;
+  // While the map moves, the names and the highlight ride along as pictures
+  // (moved and scaled by the compositor) and are only re-lettered every few
+  // hundred milliseconds or once the map settles. Lettering every frame was
+  // the main cost of a pan or a pinch.
+  const moving = !!wheelGoal || !!inertia || !!flight || now - lastMotion < 140;
   if (needsDraw || moved) {
     needsDraw = false;
     const t0 = performance.now();
-    for (const c of [tileCtx, labelCtx]) {
-      c.setTransform(ratio, 0, 0, ratio, 0, 0);
-      c.clearRect(0, 0, width, height);
-    }
+    tileCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    tileCtx.clearRect(0, 0, width, height);
     ctx = tileCtx;
     drawTiles();
-    if (debug) t = tick("tiles", t);
-    ctx = labelCtx;
-    drawLabels();
-    if (debug) t = tick("labels", t);
-    ctx = tileCtx;
     stats.draw = performance.now() - t0;
+    if (debug) t = tick("tiles", t);
+  }
+  if (moved || labelsDirty || (labelView && !moving && !sameView(labelView))) {
+    if (!labelView || labelsDirty || !moving || drifted(labelView, now - labelDrawn, 260)) {
+      labelsDirty = false;
+      labelCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      labelCtx.clearRect(0, 0, width, height);
+      ctx = labelCtx;
+      drawLabels();
+      ctx = tileCtx;
+      labelView = { x: transform.x, y: transform.y, k: transform.k };
+      labelDrawn = now;
+      shiftLayer(labelCanvas, null);
+    } else shiftLayer(labelCanvas, labelView);
+    if (debug) t = tick("labels", t);
+  }
+  if (moved) {
     updateFolds();
     updateScaleBar();
     updatePlace(false);
     requestDetail();
-    outlineDirty = true;
     if (debug) t = tick("other", t);
   }
   const settled = now - lastMotion > 220 && !wheelGoal && !inertia;
@@ -1462,9 +1567,16 @@ function frame(now) {
   }
   if (!settled) settledOnce = false;
   const pulsing = pinned?.type === "city" && !reducedMotion.matches && now - selectedAt < 4000;
-  if (outlineDirty || effects.length || pulsing || ((selected || pinned) && now - selectedAt < 500)) {
-    outlineDirty = false;
-    drawOutline(now);
+  const animating = effects.length || pulsing || ((selected || pinned) && now - selectedAt < 500);
+  const outlineShown = selected || pinned || preview || hovered || hoveredRegion || effects.length;
+  if (outlineDirty || animating || (outlineView && !sameView(outlineView))) {
+    if (outlineDirty || animating || !outlineView || !moving || !outlineShown || drifted(outlineView, now - outlineDrawn, 320)) {
+      outlineDirty = false;
+      drawOutline(now);
+      outlineView = { x: transform.x, y: transform.y, k: transform.k };
+      outlineDrawn = now;
+      shiftLayer(outline, null);
+    } else shiftLayer(outline, outlineView);
   }
   if (debug) {
     t = tick("outline", t);
@@ -1515,21 +1627,23 @@ function countryArrived(r) {
     })),
   };
   outlineDirty = true;
+  labelsDirty = true;
   staleCountry(c);
 }
-function staleCountry(c) {
+function staleCountry(c, by) {
   if (!c) return;
   const [[l, t], [rr, b]] = c.bounds;
   markStale(
     (tile) =>
       tileScale(tile.z) / base >= 2.4 &&
+      (!by || tile.by === by) &&
       tile.bounds[2] >= l - 20 &&
       tile.bounds[0] <= rr + 20 &&
       tile.bounds[3] >= t - 20 &&
       tile.bounds[1] <= b + 20,
   );
   if (c.key === "united-states-of-america")
-    markStale((tile) => tileScale(tile.z) / base >= 2.4);
+    markStale((tile) => tileScale(tile.z) / base >= 2.4 && (!by || tile.by === by));
 }
 function cityThreshold(v) {
   const t = Math.pow(2, v.minZoom - 3.1);

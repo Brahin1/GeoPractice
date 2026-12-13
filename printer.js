@@ -62,6 +62,112 @@ function createPrinter(send, inWorker) {
   const withShapes = (list) =>
     list.map((v) => ({ ...v, shape: new Path2D(v.d) }));
 
+  // Detailed coastlines and province lines are long: drawing a whole country
+  // (and dashing its every province edge) for each small tile was most of the
+  // printing time up close. So each detailed shape is cut into overlapping
+  // cells, finer as the tiles get smaller, and a tile draws only its cell.
+  // Cells overlap by half their width, so a tile always sits well inside one
+  // and the cut edges never show.
+  function collector() {
+    const out = { polys: [], lines: [], points: 0 };
+    let inPoly = false,
+      ring = null;
+    out.sink = {
+      polygonStart() {
+        inPoly = true;
+        out.polys.push([]);
+      },
+      polygonEnd() {
+        inPoly = false;
+        if (!out.polys[out.polys.length - 1].length) out.polys.pop();
+      },
+      lineStart() {
+        ring = [];
+      },
+      point(x, y) {
+        ring.push(x, y);
+      },
+      lineEnd() {
+        if (ring.length >= 4) {
+          (inPoly ? out.polys[out.polys.length - 1] : out.lines).push(ring);
+          out.points += ring.length / 2;
+        }
+        ring = null;
+      },
+      sphere() {},
+    };
+    return out;
+  }
+  function replay(geo, stream) {
+    const run = (ring) => {
+      stream.lineStart();
+      for (let i = 0; i < ring.length; i += 2) stream.point(ring[i], ring[i + 1]);
+      stream.lineEnd();
+    };
+    for (const poly of geo.polys) {
+      stream.polygonStart();
+      poly.forEach(run);
+      stream.polygonEnd();
+    }
+    geo.lines.forEach(run);
+  }
+  function toPath(geo) {
+    const p = new Path2D();
+    const add = (ring, close) => {
+      p.moveTo(ring[0], ring[1]);
+      for (let i = 2; i < ring.length; i += 2) p.lineTo(ring[i], ring[i + 1]);
+      if (close) p.closePath();
+    };
+    for (const poly of geo.polys) for (const ring of poly) add(ring, true);
+    for (const line of geo.lines) add(line, false);
+    return p;
+  }
+  // A shape from GeoJSON, projected once to map units, ready to be cut.
+  function piece(object) {
+    const geo = collector();
+    d3.geoStream(object, projection.stream(geo.sink));
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const list of [...geo.polys, geo.lines])
+      for (const ring of list)
+        for (let i = 0; i < ring.length; i += 2) {
+          const x = ring[i], y = ring[i + 1];
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+    return { geo, box: [x0, y0, x1, y1], whole: toPath(geo), cells: new Map() };
+  }
+  const CELLS = 600;
+  function cutAt(pc, level, cx, cy) {
+    const size = MAP[0] / 2 ** level;
+    const rect = [cx * size - size / 2, cy * size - size / 2, (cx + 1) * size + size / 2, (cy + 1) * size + size / 2];
+    const [bx0, by0, bx1, by1] = pc.box;
+    // The whole shape fits in this cell: nothing to cut.
+    if (level === 0 || (bx0 >= rect[0] && by0 >= rect[1] && bx1 <= rect[2] && by1 <= rect[3]))
+      return { geo: pc.geo, path: pc.whole };
+    const key = level * 1e8 + cx * 1e4 + cy;
+    let cell = pc.cells.get(key);
+    if (cell) return cell;
+    const parent = cutAt(pc, level - 1, Math.floor(cx / 2), Math.floor(cy / 2));
+    if (parent.geo.points < 400) return parent;
+    const geo = collector();
+    replay(parent.geo, d3.geoIdentity().clipExtent([[rect[0], rect[1]], [rect[2], rect[3]]]).stream(geo.sink));
+    cell = { geo, path: toPath(geo) };
+    if (pc.cells.size > CELLS) pc.cells.clear();
+    pc.cells.set(key, cell);
+    return cell;
+  }
+  // The part of a shape a tile needs: the tile and its margin sit inside one
+  // cell at least twice their size.
+  function cut(pc, box, pad) {
+    const span = box[2] - box[0] + 2 * pad;
+    const level = Math.max(0, Math.floor(Math.log2(MAP[0] / (2 * span))));
+    if (!level) return pc.whole;
+    const size = MAP[0] / 2 ** level;
+    return cutAt(pc, level, Math.floor((box[0] + box[2]) / 2 / size), Math.floor((box[1] + box[3]) / 2 / size)).path;
+  }
+
   async function init({ styles, paper: tile, distance = true }) {
     paper = tile;
     const [world, us, water] = await Promise.all(
@@ -179,11 +285,15 @@ function createPrinter(send, inWorker) {
 
   async function country(key) {
     const topo = await (await fetch("assets/detail/" + key + ".json")).json();
-    const land = path(topojson.feature(topo, topo.objects.land)) || "";
+    const landFeature = topojson.feature(topo, topo.objects.land);
+    const land = path(landFeature) || "";
     const result = { key, land, regions: [], mesh: "", cities: [] };
+    let meshPiece = null;
     if (topo.objects.regions) {
       const object = topo.objects.regions;
-      result.mesh = path(topojson.mesh(topo, object, (a, b) => a !== b)) || "";
+      const mesh = topojson.mesh(topo, object, (a, b) => a !== b);
+      result.mesh = path(mesh) || "";
+      meshPiece = result.mesh ? piece(mesh) : null;
       for (const f of topojson.feature(topo, object).features) {
         const p = f.properties;
         const d = path(f);
@@ -208,8 +318,8 @@ function createPrinter(send, inWorker) {
     const c = countries.find((c) => c.key === key);
     if (c)
       c.hi = {
-        land: land ? new Path2D(land) : c.shape,
-        mesh: result.mesh ? new Path2D(result.mesh) : null,
+        land: land ? piece(landFeature) : null,
+        mesh: meshPiece,
       };
     if (key === "united-states-of-america") usDetail = true;
     return result;
@@ -235,7 +345,13 @@ function createPrinter(send, inWorker) {
     const pad = 30 * u;
     const shown = countries.filter((c) => overlaps(c.bounds, box, pad));
     const hi = detail >= 2.8;
-    const land = (c) => (hi && c.hi ? c.hi.land : c.shape);
+    const lands = new Map();
+    const land = (c) => {
+      if (!(hi && c.hi?.land)) return c.shape;
+      let shape = lands.get(c);
+      if (!shape) lands.set(c, (shape = cut(c.hi.land, box, pad)));
+      return shape;
+    };
     pen.lineJoin = pen.lineCap = "round";
 
     // Rhumb lines and wind roses belong to the open sea at world scale.
@@ -330,8 +446,10 @@ function createPrinter(send, inWorker) {
     // edge reads clearly against the colour washes and the relief.
     const provinceAlpha = ramp(detail, 2.4, 3.6);
     if (provinceAlpha > 0) {
+      const meshes = new Map();
+      for (const c of shown) if (c.hi?.mesh) meshes.set(c, cut(c.hi.mesh, box, pad));
       const strokeAll = () => {
-        for (const c of shown) if (c.hi?.mesh) pen.stroke(c.hi.mesh);
+        for (const c of shown) if (c.hi?.mesh) pen.stroke(meshes.get(c) || cut(c.hi.mesh, box, pad));
         if (!usDetail)
           for (const st of states) if (overlaps(st.bounds, box, pad)) pen.stroke(st.shape);
       };
@@ -357,7 +475,7 @@ function createPrinter(send, inWorker) {
     // Thin at world scale, where island chains would clot into ink blots.
     pen.lineWidth = (0.6 + 0.6 * ramp(detail, 1.3, 3.5)) * u;
     for (const c of shown) {
-      const coast = hi && c.hi ? c.hi.land : c.coast;
+      const coast = hi && c.hi?.land ? land(c) : c.coast;
       if (coast) pen.stroke(coast);
     }
 
@@ -407,8 +525,10 @@ function createPrinter(send, inWorker) {
           break;
         case "tile": {
           await ready;
+          const t0 = performance.now();
           const image = print(message);
-          send({ type: "tile", key: message.key, ver: message.ver, image }, inWorker ? [image] : []);
+          const ms = performance.now() - t0;
+          send({ type: "tile", key: message.key, ver: message.ver, image, ms }, inWorker ? [image] : []);
           break;
         }
         case "country":

@@ -10,7 +10,7 @@
   explore();
   await wait(2500);
   const rows = [];
-  const snap = () => ({ parts: { ...prof.parts }, frames: prof.frames, long: prof.long, t: performance.now() });
+  const snap = () => ({ parts: { ...prof.parts }, frames: prof.frames, long: prof.long, print: prof.print, prints: prof.prints, t: performance.now() });
   async function phase(name, ms, step) {
     const a = snap();
     const gaps = [];
@@ -32,7 +32,7 @@
       .map((key) => key + " " + ((b.parts[key] - (a.parts[key] || 0)) / n).toFixed(1))
       .join(" ");
     rows.push(
-      `${name}: ${Math.round((n * 1000) / (b.t - a.t))} fps · p95 ${gaps[Math.floor(gaps.length * 0.95)].toFixed(0)}ms · worst ${gaps[gaps.length - 1].toFixed(0)}ms · long tasks ${(b.long - a.long).toFixed(0)}ms | ${parts}`,
+      `${name}: ${Math.round((n * 1000) / (b.t - a.t))} fps · p95 ${gaps[Math.floor(gaps.length * 0.95)].toFixed(0)}ms · worst ${gaps[gaps.length - 1].toFixed(0)}ms · long tasks ${(b.long - a.long).toFixed(0)}ms · printed ${b.prints - a.prints} tiles, ${((b.print - a.print) / Math.max(1, b.prints - a.prints)).toFixed(0)}ms each | ${parts}`,
     );
     out.textContent = rows.join("\n");
     console.log(rows[rows.length - 1]);
@@ -49,7 +49,7 @@
   await phase("pan world", 3000, () => surface.call(zoom.translateBy, -5 / transform.k, 0));
   camera(0, 4, base, false);
   await wait(800);
-  await phase("pinch in", 3000, () => wheel(-5, true, europe()));
+  await phase("pinch in", 3000, () => wheel(-1.5, true, europe()));
   await phase("pan close", 4000, () => surface.call(zoom.translateBy, -6 / transform.k, -1 / transform.k));
   await phase("scroll out", 2000, () => wheel(9, false, [width / 2, height / 2]));
   const us = countries.find((c) => c.key === "united-states-of-america");
