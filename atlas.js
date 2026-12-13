@@ -107,6 +107,43 @@ let transform = d3.zoomIdentity;
 let needsDraw = false,
   labelsDirty = true;
 let lastMotion = 0;
+// While the map moves, the map and the sea are drawn with fewer pixels and
+// scaled up by the browser; they sharpen as soon as it stops. How few depends
+// on how fast this device turns out to be, so a laptop drawing without a
+// graphics chip stays smooth and a fast phone stays crisp.
+let drawRatio = 1,
+  motionRatio = 1,
+  ratioChanged = 0,
+  motionFrames = 0,
+  motionTime = 0,
+  motionLast = 0;
+function setDrawRatio(r, now) {
+  drawRatio = r;
+  ratioChanged = now;
+  canvas.width = Math.max(1, Math.round(width * r));
+  canvas.height = Math.max(1, Math.round(height * r));
+  sea?.resize(width, height, Math.min(r, 1.5));
+  lastSea = 0;
+  needsDraw = true;
+}
+function adaptResolution(now, moving) {
+  if (moving) {
+    if (motionLast && now - motionLast < 100) {
+      motionFrames++;
+      motionTime += now - motionLast;
+    }
+    motionLast = now;
+    if (motionFrames >= 12 && now - ratioChanged > 500) {
+      const gap = motionTime / motionFrames;
+      if (gap > 21 && motionRatio > 0.5) motionRatio = Math.max(0.5, motionRatio * 0.8);
+      else if (gap < 15 && motionRatio < ratio) motionRatio = Math.min(ratio, motionRatio * 1.2);
+      motionFrames = motionTime = 0;
+    }
+  } else motionLast = 0;
+  const want = moving ? Math.min(ratio, motionRatio) : ratio;
+  if (Math.abs(want - drawRatio) > 0.01 && (!moving || drawRatio === ratio || now - ratioChanged > 500))
+    setDrawRatio(want, now);
+}
 // The view each overlay was last drawn at, so it can ride along as a picture.
 let lastShips = 0,
   labelView = null,
@@ -374,6 +411,8 @@ function resize() {
   }
   labelView = outlineView = null;
   outlineDirty = true;
+  drawRatio = ratio;
+  motionRatio = Math.min(ratio, width * height > 700000 ? 1 : 2);
   sea?.resize(width, height, Math.min(ratio, 1.5));
   const oldBase = base;
   base = Math.min(
@@ -540,7 +579,7 @@ function drawTiles() {
     }
   }
 
-  const snap = (v) => Math.round(v * ratio) / ratio;
+  const snap = (v) => Math.round(v * drawRatio) / drawRatio;
   const blit = (img, sx, sy, sw, sh, a, b, c, d) => {
     const dx = snap(transform.x + a * k),
       dy = snap(transform.y + b * k);
@@ -1035,18 +1074,14 @@ function drawLabels() {
     )
       drawn.add(city.name);
   };
+  // The order of importance: country names, national capitals, then states
+  // and provinces, then their capitals, and only once you have zoomed into a
+  // state do its other towns appear. Towns never crowd out a state's name.
   let i = 0;
   for (; i < list.length && list[i].kind === 2; i++) drawCity(list[i]);
   for (const [c, span, w, h] of small) countryLabel(c, span, w, h, true);
-  // Up close the towns outrank the province names; further out only the
-  // great cities do.
-  const before = [],
-    after = [];
-  for (; i < list.length; i++)
-    (detail >= 8 || list[i].pop >= 1e6 ? before : after).push(list[i]);
-  before.forEach(drawCity);
 
-  // Provinces in italic, between capitals and towns.
+  // States and provinces in italic.
   const regionAlpha = ramp(detail, 2.8, 4);
   if (regionAlpha > 0) {
     const labels = [];
@@ -1065,11 +1100,26 @@ function drawLabels() {
     for (const r of labels) {
       if (drawn.has(r.name)) continue;
       const [x, y] = at(r.point);
-      const size = Math.min(17, 10.5 + Math.sqrt(detail) * 0.9);
-      text(r.name, x, y, size, "italic " + "Fell, Georgia, serif", "#6a5134", "#f2e6c8a0", regionAlpha * 0.95, size * 0.12);
+      if (x < -200 || y < -30 || x > width + 200 || y > height + 30) continue;
+      // Small states get smaller lettering, so Rhode Island fits.
+      const fit = Math.min(1, Math.sqrt((Math.sqrt(r.area) * k) / 120));
+      const size = Math.max(10.5, Math.min(18, 11.5 + Math.sqrt(detail) * 1.05) * fit);
+      if (text(r.name, x, y, size, "italic Fell, Georgia, serif", "#56402a", "#f2e6c8d8", regionAlpha, size * 0.14))
+        drawn.add(r.name);
     }
   }
-  after.forEach(drawCity);
+  // A town other than a capital waits until its state fills a good part of
+  // the screen; the biggest cities come a little sooner.
+  const room = Math.min(width, height);
+  const zoomedInto = (city) => {
+    if (!city.region) return detail >= 8 || city.pop >= 1e6;
+    const span = Math.sqrt(city.region.area) * k;
+    return span >= room * (city.pop >= 3e6 ? 0.26 : city.pop >= 1e6 ? 0.34 : 0.42);
+  };
+  for (; i < list.length; i++) {
+    const city = list[i];
+    if (city.kind === 1 || zoomedInto(city)) drawCity(city);
+  }
 
   // Named lakes.
   const water = detail >= 5.6 && hydroDetail ? hydroDetail : hydro;
@@ -1511,6 +1561,8 @@ function frame(now) {
   stepWheel(now);
   stepInertia(now);
   if (debug) t = tick("camera", t);
+  const moving = !!wheelGoal || !!inertia || !!flight || now - lastMotion < 140;
+  adaptResolution(now, moving);
   const key = transform.x + "," + transform.y + "," + transform.k;
   const moved = key !== lastKey;
   lastKey = key;
@@ -1532,11 +1584,10 @@ function frame(now) {
   // (moved and scaled by the compositor) and are only re-lettered every few
   // hundred milliseconds or once the map settles. Lettering every frame was
   // the main cost of a pan or a pinch.
-  const moving = !!wheelGoal || !!inertia || !!flight || now - lastMotion < 140;
   if (needsDraw || moved) {
     needsDraw = false;
     const t0 = performance.now();
-    tileCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    tileCtx.setTransform(drawRatio, 0, 0, drawRatio, 0, 0);
     tileCtx.clearRect(0, 0, width, height);
     ctx = tileCtx;
     drawTiles();
@@ -1630,6 +1681,22 @@ function countryArrived(r) {
       threshold: cityThreshold(v),
     })),
   };
+  // Which state or province each town is in, so towns can wait until you
+  // zoom into it.
+  for (const city of c.hi.cities) {
+    const [x, y] = city.point;
+    let best = null;
+    for (const r of c.hi.regions) {
+      const [[l, t], [rr, b]] = r.bounds;
+      if (x < l || x > rr || y < t || y > b) continue;
+      if (hitContext.isPointInPath(r.shape, x, y)) {
+        best = r;
+        break;
+      }
+      if (!best || r.area < best.area) best = r;
+    }
+    city.region = best;
+  }
   outlineDirty = true;
   labelsDirty = true;
   staleCountry(c);
