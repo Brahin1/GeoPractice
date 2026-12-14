@@ -311,9 +311,23 @@ function createPrinter(send, inWorker) {
         });
       }
     }
+    // Which state or province each town is in (so towns can wait until you
+    // zoom into it), worked out here rather than on the page, where it was
+    // a stall of a few dozen milliseconds as each country's detail arrived.
+    const features = topo.objects.regions ? topojson.feature(topo, topo.objects.regions).features.filter((f) => path(f)) : [];
     for (const [name, lon, lat, pop, kind, minZoom] of topo.cities || []) {
       const [x, y] = projection([lon, lat]);
-      result.cities.push({ name, point: [round(x), round(y)], pop, kind, minZoom });
+      let region = -1;
+      for (let i = 0; i < result.regions.length; i++) {
+        const [[l, t], [rr, b]] = result.regions[i].bounds;
+        if (x < l || x > rr || y < t || y > b) continue;
+        if (d3.geoContains(features[i], [lon, lat])) {
+          region = i;
+          break;
+        }
+        if (region < 0 || result.regions[i].area < result.regions[region].area) region = i;
+      }
+      result.cities.push({ name, point: [round(x), round(y)], pop, kind, minZoom, region });
     }
     const c = countries.find((c) => c.key === key);
     if (c)
