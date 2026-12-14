@@ -64,13 +64,103 @@
         <i></i><span>0</span><b>1,000</b><em>English miles</em>
       </div>
       <div id="banner" aria-hidden="true"><small></small><b></b></div>
-      <output id="score" hidden></output>
       <div id="debug" hidden></div>
       <div class="controls">
         <button id="plus" aria-label="Zoom in">+</button
         ><button id="minus" aria-label="Zoom out">−</button
-        ><button id="reset" aria-label="Reset world view">◎</button>
+        ><button id="reset" aria-label="Reset world view">◎</button
+        ><button id="settings" aria-label="Drawing quality" aria-expanded="false" aria-controls="qualityPanel">⚙&#xFE0E;</button>
       </div>
+      <form id="qualityPanel" class="card" hidden aria-label="Drawing quality">
+        <h2>Drawing</h2>
+        <label class="choice">
+          <input type="radio" name="quality" value="performance" />
+          <span><b>Performance</b> <i>recommended</i>
+            <small>Smooth on any laptop. The map softens for a moment while it moves.</small></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="quality" value="high" />
+          <span><b>High quality</b>
+            <small>Always sharp, even while moving. Best on a fast computer.</small></span>
+        </label>
+      </form>
+      <form id="quizSetup" class="card" hidden aria-labelledby="quizSetupTitle">
+        <h2 id="quizSetupTitle">Practice</h2>
+        <fieldset id="quizSets">
+          <legend>Places</legend>
+        </fieldset>
+        <fieldset>
+          <legend>Question</legend>
+          <label><input type="radio" name="qask" value="find" /><span>Find it on the map</span></label>
+          <label><input type="radio" name="qask" value="name" /><span>Type its name</span></label>
+        </fieldset>
+        <fieldset>
+          <legend>Round</legend>
+          <label><input type="radio" name="qround" value="learn" /><span>Learn <small>misses come back</small></span></label>
+          <label><input type="radio" name="qround" value="test" /><span>Test <small>one try each</small></span></label>
+        </fieldset>
+        <fieldset>
+          <legend>How many</legend>
+          <label><input type="radio" name="qcount" value="all" /><span id="quizAll">All</span></label>
+          <label><input type="radio" name="qcount" value="10" /><span>10</span></label>
+          <label><input type="radio" name="qcount" value="20" /><span>20</span></label>
+        </fieldset>
+        <fieldset>
+          <legend>Timer</legend>
+          <label><input type="radio" name="qtimer" value="off" /><span>Off</span></label>
+          <label><input type="radio" name="qtimer" value="up" /><span>Stopwatch</span></label>
+          <label><input type="radio" name="qtimer" value="120" /><span>2 min</span></label>
+          <label><input type="radio" name="qtimer" value="300" /><span>5 min</span></label>
+        </fieldset>
+        <div class="card-actions">
+          <button type="button" id="quizCancel">Cancel</button>
+          <button id="quizStart" class="pill">Start</button>
+        </div>
+      </form>
+      <section id="quizBar" hidden aria-label="Practice">
+        <p id="quizPrompt" aria-live="polite"></p>
+        <p id="quizNote" aria-live="polite"></p>
+        <form id="quizAnswer" hidden autocomplete="off">
+          <input
+            id="quizInput"
+            type="text"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="words"
+            spellcheck="false"
+            enterkeyhint="done"
+            placeholder="Type the name…"
+            aria-label="Name of the place"
+          /><button class="pill">Check</button>
+        </form>
+        <div class="quiz-stats">
+          <span>Right <b id="quizRight">0</b></span>
+          <span>Wrong <b id="quizWrong">0</b></span>
+          <span>Left <b id="quizLeft">0</b></span>
+          <span id="quizClock" hidden></span>
+        </div>
+        <div class="quiz-track"><i id="quizFill"></i></div>
+        <div class="quiz-tools">
+          <button type="button" id="quizSkip">Show me</button>
+          <button type="button" id="quizRestart">Restart</button>
+          <button type="button" id="quizOptions">Options</button>
+          <button type="button" id="quizEnd">End</button>
+        </div>
+      </section>
+      <section id="quizDone" class="card" hidden aria-labelledby="quizScore">
+        <h2 id="quizScore"></h2>
+        <p id="quizSummary"></p>
+        <div id="quizMissedBox">
+          <h3>To work on</h3>
+          <ul id="quizMissed"></ul>
+        </div>
+        <div class="card-actions">
+          <button type="button" id="quizLeave">Back to the map</button>
+          <button type="button" id="quizChange">Options</button>
+          <button type="button" id="quizAgain">Play again</button>
+          <button type="button" id="quizRetry" class="pill">Practise misses</button>
+        </div>
+      </section>
       <output id="message" aria-live="polite"></output>
       <aside id="profile" hidden aria-labelledby="countryName">
         <i class="roller top" aria-hidden="true"></i>
