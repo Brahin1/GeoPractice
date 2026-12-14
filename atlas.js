@@ -671,7 +671,10 @@ function drawTiles() {
     };
     const goal = viewGoal();
     if (goal) collect(goal, 0, 0);
-    collect(transform, goal ? 2e6 : 0, 0);
+    // A wheel zoom glides through levels it is gone from a moment later:
+    // printing them only takes the processor from the frames. Only where it
+    // is heading is printed, and the tiles on hand stand in on the way.
+    if (!wheelGoal || tileZ(goal.k) === z) collect(transform, goal ? 2e6 : 0, 0);
     if (!want.length && !goal && performance.now() - lastMotion > 400) collect(transform, 4e6, 1);
     want.sort((a, b) => a[0] - b[0]);
     const seen = new Set();
@@ -1848,6 +1851,9 @@ function drawShips(now) {
   shipsCtx.setTransform(1, 0, 0, 1, 0, 0);
   shipsCtx.clearRect(0, 0, shipsCanvas.width, shipsCanvas.height);
   const detail = transform.k / base;
+  // Past the ships' last zoom the empty sheet leaves the stack of layers.
+  const hide = detail > 8 ? "hidden" : "";
+  if (shipsCanvas.style.visibility !== hide) shipsCanvas.style.visibility = hide;
   if (detail > 8) return;
   const fade = 1 - ramp(detail, 4.5, 8);
   shipsCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -2038,6 +2044,11 @@ function frameWork(now) {
     if (flat && flatSea) drawFlatOver();
     stats.draw = performance.now() - t0;
     if (debug) t = tick("tiles", t);
+    // Bench only: ?flush makes the canvas paint now, so its real cost shows.
+    if (bench && params.has("flush")) {
+      tileCtx.getImageData(0, 0, 1, 1);
+      t = tick("raster", t);
+    }
   }
   if ((labelCtx || letterer) && (moved || labelsDirty || (labelView && !sameView(labelView)))) {
     // In High quality the names are lettered afresh on every frame the
@@ -2077,6 +2088,10 @@ function frameWork(now) {
     if (outlineDirty || animating || !fast || !outlineView || !moving || !outlineShown || drifted(outlineView, now - outlineDrawn, 320)) {
       outlineDirty = false;
       drawOutline(now);
+      // An empty sheet is still a full-screen layer to stack on every frame,
+      // so it is taken out of the stack while nothing is lit up.
+      const hide = outlineShown ? "" : "hidden";
+      if (outline.style.visibility !== hide) outline.style.visibility = hide;
       outlineView = { x: transform.x, y: transform.y, k: transform.k };
       outlineDrawn = now;
       shiftLayer(outline, null);
@@ -2147,11 +2162,14 @@ function makeFlatArt() {
 function foldAlpha() {
   return 1 - ramp(transform.k / base, 1.5, 3);
 }
+// Bench only: ?skip=sea,folds,edges leaves a pass out, to weigh its cost.
+const skipArt = new Set(bench ? (params.get("skip") || "").split(",") : []);
 function drawFlatUnder() {
+  if (skipArt.has("sea")) return ctx.clearRect(0, 0, width, height);
   ctx.drawImage(flatSea, 0, 0, width, height);
 }
 function drawFlatOver() {
-  const alpha = foldAlpha();
+  const alpha = skipArt.has("folds") ? 0 : foldAlpha();
   if (alpha > 0) {
     const { x, y, k } = transform;
     ctx.save();
@@ -2160,7 +2178,7 @@ function drawFlatOver() {
     ctx.drawImage(folds, x - SHEET_PAD * k, y - SHEET_PAD * k, (MAP[0] + 2 * SHEET_PAD) * k, (MAP[1] + 2 * SHEET_PAD) * k);
     ctx.restore();
   }
-  ctx.drawImage(flatEdges, 0, 0, width, height);
+  if (!skipArt.has("edges")) ctx.drawImage(flatEdges, 0, 0, width, height);
 }
 function updateFolds() {
   if (flat) return;
@@ -2489,13 +2507,27 @@ try {
   Object.assign(quiz.opts, JSON.parse(localStorage.getItem(QUIZ_KEY) || "{}"));
 } catch {}
 const usOf = () => countries.find((c) => c.key === "united-states-of-america");
+// Question kinds. A flag shown as the clue, a click on the map as the answer,
+// or one of four choices.
+const flagAsk = () => quiz.opts.ask.startsWith("flag");
+const mapAnswer = () => quiz.opts.ask === "find" || quiz.opts.ask === "flagfind";
+const choiceAsk = () => quiz.opts.ask === "flagpick" || quiz.opts.ask === "flagname";
+const ASK_NAMES = {
+  find: "Find on the map",
+  name: "Type the name",
+  flagfind: "Flag to map",
+  flagpick: "Pick the flag",
+  flagname: "Name the flag",
+};
+const flagSrc = (item) => "assets/flags/" + item.country.profile.flag + ".svg";
 function quizContinent(c) {
   const k = c.profile.continent || "";
   if (!k.startsWith("Seven seas")) return k;
   return /Africa/.test(c.profile.region) ? "Africa" : "Asia";
 }
 // The places a set asks about, or null while the US states are still loading.
-function quizPool(set) {
+function quizPool(set, flags = false) {
+  if (flags && set === "us") set = "world";
   if (set === "us") {
     const us = usOf();
     if (!us?.hi) return null;
@@ -2504,7 +2536,12 @@ function quizPool(set) {
       .map((r) => ({ kind: "state", name: r.name, region: r, country: us, point: r.point, box: r.bounds }));
   }
   return countries
-    .filter((c) => !NOT_COUNTRIES.has(c.name) && (set === "world" || quizContinent(c) === set))
+    .filter(
+      (c) =>
+        !NOT_COUNTRIES.has(c.name) &&
+        (set === "world" || quizContinent(c) === set) &&
+        (!flags || c.profile?.flag),
+    )
     .map((c) => ({ kind: "country", name: c.name, country: c, point: c.point, box: c.main }));
 }
 function quizSetSize(set) {
@@ -2523,7 +2560,7 @@ const clockText = (ms) => {
 };
 // Where a set is seen whole.
 function quizHome(animated = true) {
-  const set = quiz.opts.set;
+  const set = flagAsk() && quiz.opts.set === "us" ? "world" : quiz.opts.set;
   if (set === "world") return worldView(animated);
   if (set === "us") {
     const [[l, t], [r, b]] = usOf().main;
@@ -2607,7 +2644,13 @@ function showSetup() {
   form.querySelector("input:checked")?.focus({ preventScroll: true });
 }
 function updateAllCount() {
-  const set = $("quizSetup").querySelector('input[name="qset"]:checked')?.value || "world";
+  const form = $("quizSetup");
+  const set = form.querySelector('input[name="qset"]:checked')?.value || "world";
+  // The states have no flags, so flag questions are kept to the countries.
+  const us = set === "us";
+  for (const box of form.querySelectorAll('.flag-ask input')) box.disabled = us;
+  if (us && form.querySelector('.flag-ask input:checked')) form.querySelector('input[name="qask"][value="find"]').checked = true;
+  $("quizFlagNote").hidden = !us;
   $("quizAll").textContent = "All " + quizSetSize(set);
 }
 function buildSetup() {
@@ -2653,8 +2696,9 @@ async function startQuiz(only) {
   clearPin();
   preview = null;
   $("quizSetup").hidden = $("quizDone").hidden = true;
+  if (flagAsk() && quiz.opts.set === "us") quiz.opts.ask = "find";
   const set = quiz.opts.set;
-  let pool = quizPool(set);
+  let pool = quizPool(set, flagAsk());
   if (!pool) {
     // The US states come with the country's detail; fetch it first.
     setQuizNote("Unrolling the map of the states…");
@@ -2685,13 +2729,17 @@ async function startQuiz(only) {
   $("practice").setAttribute("aria-pressed", "true");
   $("quizBar").hidden = false;
   $("quizAnswer").hidden = quiz.opts.ask !== "name";
+  // Room for the flag is kept before the map fits the set around the bar.
+  $("quizFlag").hidden = !(quiz.opts.ask === "flagfind" || quiz.opts.ask === "flagname");
+  $("quizChoices").hidden = !choiceAsk();
+  $("quizChoices").className = quiz.opts.ask === "flagpick" ? "flags" : "names";
   $("quizClock").hidden = quiz.opts.timer === "off";
   setMessage("");
   labelsDirty = true;
   clearInterval(quiz.clock);
   quiz.clock = setInterval(tickQuiz, 250);
   tickQuiz();
-  if (quiz.opts.ask === "find") quizHome();
+  if (quiz.opts.ask !== "name" && quiz.opts.ask !== "flagpick") quizHome();
   nextQuestion();
 }
 function resumeQuiz() {
@@ -2731,13 +2779,33 @@ function nextQuestion() {
   target = item.kind === "state" ? item.region : item.country;
   const prompt = $("quizPrompt");
   prompt.textContent = "";
-  if (quiz.opts.ask === "name") {
+  const ask = quiz.opts.ask;
+  if (ask === "flagfind" || ask === "flagname") showFlag($("quizFlag"), item);
+  if (ask === "name") {
     prompt.append(item.kind === "state" ? "Which state is this?" : "Which country is this?");
     setQuizMark(item, "ask", 0);
     quizShow(item);
     const input = $("quizInput");
     input.value = "";
     if (matchMedia("(pointer: fine)").matches) input.focus({ preventScroll: true });
+  } else if (ask === "flagfind") {
+    prompt.append("Find the country that flies this flag");
+    quiz.mark = null;
+    outlineDirty = true;
+    if (quiz.moved) quizHome();
+  } else if (ask === "flagpick") {
+    const b = document.createElement("b");
+    b.textContent = item.name;
+    prompt.append("Pick the flag of ", b);
+    setQuizMark(item, "ask", 0);
+    quizShow(item);
+    showChoices(item);
+  } else if (ask === "flagname") {
+    prompt.append("Which country flies this flag?");
+    quiz.mark = null;
+    outlineDirty = true;
+    if (quiz.moved) quizHome();
+    showChoices(item);
   } else {
     const b = document.createElement("b");
     b.textContent = item.name;
@@ -2752,7 +2820,7 @@ function nextQuestion() {
 // A click on the map while practising.
 function quizClick(cursor, point) {
   const item = quiz.current;
-  if (!item || quiz.busy || quiz.paused || quiz.opts.ask !== "find") return;
+  if (!item || quiz.busy || quiz.paused || !mapAnswer()) return;
   const c = countryAt(cursor);
   let hit = c;
   if (item.kind === "state") hit = c === item.country ? regionAt(c, point) : null;
@@ -2768,14 +2836,20 @@ function quizRight(point) {
   quiz.done++;
   if (!item.missed) quiz.right++;
   if (point) stamp(point, true);
-  setQuizMark(item, "good", 1000);
+  setQuizMark(item, "good", choiceAsk() ? 1400 : 1000);
   setQuizNote(item.missed ? "Got it this time: " + item.name + "." : "Right! " + item.name + ".", "good");
   updateQuizBar();
-  quiz.hold = setTimeout(nextQuestion, reducedMotion.matches ? 500 : 900);
+  markChoices(item);
+  // Naming a flag also shows where its country is.
+  if (quiz.opts.ask === "flagname" && !quizVisible(item)) {
+    quizShow(item);
+    quiz.moved = true;
+  }
+  quiz.hold = setTimeout(nextQuestion, reducedMotion.matches ? 600 : choiceAsk() ? 1300 : 900);
 }
 // A wrong answer, or "Show me". In a Learn round a place gets three tries
 // before it is shown; then it comes back a few questions later.
-function quizMiss(point, giveUp, what) {
+function quizMiss(point, giveUp, what, picked) {
   const item = quiz.current;
   if (!item || quiz.busy) return;
   if (!item.missed) {
@@ -2785,7 +2859,7 @@ function quizMiss(point, giveUp, what) {
   quiz.tries++;
   if (point) stamp(point, false);
   const learn = quiz.opts.round === "learn";
-  const find = quiz.opts.ask === "find";
+  const find = mapAnswer();
   if (find && learn && !giveUp && quiz.tries < 3) {
     setQuizNote((what ? "That is " + what + ". " : "Not quite. ") + "Try again.", "bad");
     updateQuizBar();
@@ -2795,7 +2869,12 @@ function quizMiss(point, giveUp, what) {
   if (learn) quiz.queue.splice(Math.min(quiz.queue.length, 3 + Math.floor(Math.random() * 3)), 0, item);
   else quiz.done++;
   updateQuizBar();
-  setQuizNote((what ? "That is " + what + ". " : "") + "Here is " + item.name + ".", "bad");
+  let told = (what ? "That is " + what + ". " : "") + "Here is " + item.name + ".";
+  if (quiz.opts.ask === "flagpick")
+    told = (what ? "That is the flag of " + what + ". " : "") + "The flag of " + item.name + " is marked.";
+  else if (quiz.opts.ask === "flagname") told = "That is the flag of " + item.name + ".";
+  setQuizNote(told, "bad");
+  markChoices(item, picked);
   setQuizMark(item, "reveal", 2200);
   if (!quizVisible(item)) {
     quizShow(item);
@@ -2815,6 +2894,74 @@ function quizTyped(text) {
   if (names.some((n) => n === said || (n.length > 4 && nearly(n, said)))) quizRight(null);
   else quizMiss(null, true, "");
 }
+// Four answers to choose from: the right one and three others from the same
+// part of the world, so the choice takes a real look at the flag.
+function choicesFor(item) {
+  const flags = quizPool("world", true);
+  const near = flags.filter((o) => o.name !== item.name && quizContinent(o.country) === quizContinent(item.country));
+  const others = shuffle(near.length >= 3 ? near : flags.filter((o) => o.name !== item.name)).slice(0, 3);
+  return shuffle([item, ...others]);
+}
+function showFlag(img, item) {
+  img.src = flagSrc(item);
+  img.alt = quiz.opts.ask === "flagpick" ? "Flag of " + item.name : "A flag";
+}
+function showChoices(item) {
+  const box = $("quizChoices");
+  box.textContent = "";
+  const flags = quiz.opts.ask === "flagpick";
+  item.choices = choicesFor(item);
+  item.choices.forEach((o, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.name = o.name;
+    b.title = flags ? "Choice " + (i + 1) : "";
+    if (flags) {
+      const img = document.createElement("img");
+      img.width = 96;
+      img.height = 72;
+      img.decoding = "async";
+      img.src = flagSrc(o);
+      img.alt = "Flag " + (i + 1);
+      b.append(img);
+    } else b.textContent = o.name;
+    b.setAttribute("aria-keyshortcuts", String(i + 1));
+    b.onclick = () => choose(o);
+    box.append(b);
+  });
+  preloadNext();
+}
+function choose(o) {
+  const item = quiz.current;
+  if (!item || quiz.busy || quiz.paused || !choiceAsk()) return;
+  if (o.name === item.name) quizRight(null);
+  else quizMiss(null, true, o.name, o.name);
+}
+// After an answer, the right choice turns green and a wrong pick red.
+function markChoices(item, picked) {
+  if (!choiceAsk()) return;
+  for (const b of $("quizChoices").children) {
+    b.disabled = true;
+    b.classList.toggle("right", b.dataset.name === item.name);
+    b.classList.toggle("wrong", b.dataset.name === picked);
+    if (quiz.opts.ask === "flagpick" && b.dataset.name !== item.name) b.title = "Flag of " + b.dataset.name;
+  }
+}
+// The next question's flags load while this one is answered, so they appear
+// at once and their decoding never lands on a frame of map movement.
+function preloadNext() {
+  const next = quiz.queue[0];
+  if (!next || !flagAsk()) return;
+  const idle = self.requestIdleCallback || ((f) => setTimeout(f, 200));
+  idle(() => {
+    const list = quiz.opts.ask === "flagpick" ? choicesFor(next) : [next];
+    for (const o of list) {
+      const img = new Image();
+      img.src = flagSrc(o);
+      img.decode?.().catch(() => {});
+    }
+  });
+}
 function finishQuiz(timeUp) {
   if (!quiz.on) return;
   clearTimeout(quiz.hold);
@@ -2829,7 +2976,12 @@ function finishQuiz(timeUp) {
   const pct = asked ? Math.round((100 * quiz.right) / quiz.total) : 0;
   $("quizScore").textContent = quiz.right + " of " + quiz.total + " right" + (asked ? " · " + pct + "%" : "");
   const set = QUIZ_SETS.find(([v]) => v === quiz.opts.set)?.[1] || "";
-  const parts = [set, quiz.opts.round === "learn" ? "Learn" : "Test", "time " + clockText(timeUp ? quiz.limit : spent)];
+  const parts = [
+    flagAsk() && quiz.opts.set === "us" ? "World" : set,
+    ASK_NAMES[quiz.opts.ask],
+    quiz.opts.round === "learn" ? "Learn" : "Test",
+    "time " + clockText(timeUp ? quiz.limit : spent),
+  ];
   if (timeUp) parts.push("time ran out with " + (quiz.total - quiz.done) + " left");
   else if (quiz.done < quiz.total) parts.push((quiz.total - quiz.done) + " not asked");
   $("quizSummary").textContent = parts.join(" · ");
@@ -2839,7 +2991,15 @@ function finishQuiz(timeUp) {
     const li = document.createElement("li");
     const b = document.createElement("button");
     b.type = "button";
-    b.textContent = item.name;
+    if (flagAsk()) {
+      const img = document.createElement("img");
+      img.src = flagSrc(item);
+      img.alt = "";
+      img.width = 24;
+      img.height = 18;
+      b.append(img, " ");
+    }
+    b.append(item.name);
     b.onclick = () => {
       quizShow(item);
       setQuizMark(item, "reveal", 2600);
@@ -3478,6 +3638,13 @@ async function start() {
   $("expand").onclick = () =>
     expandProfile($("expand").getAttribute("aria-expanded") !== "true");
   document.addEventListener("keydown", (e) => {
+    // Number keys answer a four-way question.
+    if (quiz.on && !$("quizChoices").hidden && /^[1-4]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (document.activeElement?.matches?.("input[type=text], input[type=search]")) return;
+      const b = $("quizChoices").children[+e.key - 1];
+      if (b && !b.disabled) b.click();
+      return;
+    }
     if (e.key === "Escape" && !$("qualityPanel").hidden) {
       closeQuality();
       $("settings").focus();
