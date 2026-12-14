@@ -444,5 +444,5 @@ function foldPrint() {
     p.fillStyle = g;
     p.fillRect(x - r, y - r, r * 2, r * 2);
   }
-  return c.toDataURL("image/png");
+  return c;
 }

@@ -7,8 +7,11 @@ const tileCtx = canvas.getContext("2d");
 // Lettering goes on its own sheet above the selection outline, so a red
 // border never crosses a name. Drawing code writes to ctx; the frame points
 // it at whichever sheet is being drawn.
-const labelCanvas = $("labels");
-const labelCtx = labelCanvas.getContext("2d");
+let labelCanvas = $("labels");
+// Set once it is known whether the names are lettered in a worker (a picture
+// handed over whole) or on the page.
+let labelCtx = null,
+  labelBitmaps = null;
 let ctx = tileCtx;
 const outline = $("outline");
 const border = outline.getContext("2d");
@@ -33,6 +36,22 @@ const slowCpu = Math.max(1, +params.get("cpu") || (lowEnd ? 4 : 1));
 const noGL = lowEnd || params.has("nogl");
 const cores = lowEnd ? 2 : navigator.hardwareConcurrency || 2;
 const memory = lowEnd ? 2 : navigator.deviceMemory || 8;
+// Two ways to draw the map. Performance, the default, keeps a pan or a pinch
+// smooth on any laptop: while the map moves it is drawn with fewer pixels and
+// the names ride along as a picture, sharpening as soon as it stops. High
+// quality keeps everything sharp all the time, for a fast machine.
+// ?quality=high or ?quality=performance overrides the saved choice.
+const QUALITY_KEY = "atlas-quality";
+let quality = (() => {
+  const asked = params.get("quality");
+  if (asked === "high" || asked === "performance") return asked;
+  try {
+    return localStorage.getItem(QUALITY_KEY) === "high" ? "high" : "performance";
+  } catch {
+    return "performance";
+  }
+})();
+let fast = quality === "performance";
 // ?off=folds,ships,... hides layers, to find what costs the most to draw.
 for (const id of (params.get("off") || "").split(",").filter(Boolean))
   document.getElementById(id)?.style.setProperty("display", "none", "important");
@@ -140,7 +159,7 @@ function setDrawRatio(r, now) {
   ratioChanged = now;
   canvas.width = Math.max(1, Math.round(width * r));
   canvas.height = Math.max(1, Math.round(height * r));
-  sea?.resize(width, height, Math.min(r, 1.5));
+  sea?.resize(width, height, seaRatio(r));
   lastSea = 0;
   needsDraw = true;
 }
@@ -158,7 +177,7 @@ function adaptResolution(now, moving) {
       motionFrames = motionTime = 0;
     }
   } else motionLast = 0;
-  const want = moving ? Math.min(ratio, motionRatio) : ratio;
+  const want = moving && fast ? Math.min(ratio, motionRatio) : ratio;
   if (Math.abs(want - drawRatio) > 0.01 && (!moving || drawRatio === ratio || now - ratioChanged > 500))
     setDrawRatio(want, now);
 }
@@ -174,20 +193,60 @@ let mapActive = false;
 const ramp = (v, a, b) => Math.max(0, Math.min(1, (v - a) / (b - a)));
 const stock = paperStock();
 let seaNote = "";
-const sea = (() => {
+// Whether the browser draws with a graphics chip. Without one (no WebGL, or
+// WebGL done in software, as on a laptop whose graphics drivers are blocked)
+// the moving sea and every see-through layer stacked on the map cost the
+// processor dearly, so Performance draws a still sea straight into the map.
+const gpu = (() => {
+  if (noGL) return false;
   try {
-    const made = noGL ? null : createSea($("sea"), stock);
-    if (!made) seaNote = " · no WebGL";
-    return made;
+    const gl = document.createElement("canvas").getContext("webgl");
+    if (!gl) return false;
+    const info = gl.getExtension("WEBGL_debug_renderer_info");
+    const name = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : "";
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(name)) {
+      seaNote = " · software WebGL";
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+})();
+let sea = null,
+  seaTried = false;
+function ensureSea() {
+  if (seaTried || noGL) return;
+  seaTried = true;
+  try {
+    sea = createSea($("sea"), stock);
+    if (!sea) seaNote = " · no WebGL";
   } catch (error) {
     console.warn("Animated sea unavailable", error);
     seaNote = ` · sea: ${String(error.message || error).slice(0, 160)}`;
-    return null;
   }
-})();
-if (!sea) document.body.classList.add("no-webgl");
+  if (sea && width) sea.resize(width, height, seaRatio(drawRatio));
+}
+// The sea needs few pixels: it is soft water, and in Performance it is drawn
+// at no more than one pixel per screen point.
+const seaRatio = (r) => Math.min(r, fast ? 1 : 1.5);
+// In Performance without a graphics chip, the sea, the folds and the dark
+// edges are painted into the map itself instead of each being a layer of
+// their own: fewer layers to stack on every frame.
+let flat = false;
+function applyQuality() {
+  fast = quality === "performance";
+  if (gpu || !fast) ensureSea();
+  flat = fast && (!gpu || !sea);
+  document.body.classList.toggle("no-webgl", !sea);
+  document.body.classList.toggle("flat", flat);
+  if (flat && width) makeFlatArt();
+}
+applyQuality();
 const ship = shipSprite();
-foldLayer.style.backgroundImage = "url(" + foldPrint() + ")";
+const folds = foldPrint();
+foldLayer.style.backgroundImage = "url(" + folds.toDataURL("image/png") + ")";
 foldLayer.style.width = MAP[0] + 2 * SHEET_PAD + "px";
 foldLayer.style.height = MAP[1] + 2 * SHEET_PAD + "px";
 
@@ -221,11 +280,13 @@ const zoom = d3
         outlineDirty = true;
       }
     }
-    requestDraw();
+    // Only the map needs drawing: the names follow as a picture and are
+    // lettered again when the view has drifted or settled.
+    needsDraw = true;
   })
   .on("end", (e) => {
     if (e.sourceEvent && /up|end/.test(e.sourceEvent.type)) startInertia();
-    requestDraw();
+    needsDraw = true;
   });
 const surface = d3.select(canvas).call(zoom);
 function startInertia() {
@@ -423,7 +484,8 @@ function resize() {
   height = h;
   if (r !== ratio) clearTiles();
   ratio = r;
-  for (const c of [canvas, outline, shipsCanvas, labelCanvas]) {
+  for (const c of [canvas, outline, shipsCanvas, labelCtx ? labelCanvas : null]) {
+    if (!c) continue;
     c.width = Math.round(width * ratio);
     c.height = Math.round(height * ratio);
   }
@@ -431,7 +493,8 @@ function resize() {
   outlineDirty = true;
   drawRatio = ratio;
   motionRatio = Math.min(ratio, width * height > 700000 ? 1 : 2);
-  sea?.resize(width, height, Math.min(ratio, 1.5));
+  sea?.resize(width, height, seaRatio(ratio));
+  if (flat) makeFlatArt();
   const oldBase = base;
   base = Math.min(
     width / (MAP[0] + 2 * SHEET_PAD + 36),
@@ -484,12 +547,24 @@ function dropTile(tile) {
 function clearTiles() {
   for (const tile of [...tiles.values()]) dropTile(tile);
 }
+// Tiles are printed sharp enough for the screen, but in Performance never
+// finer than 1.5 pixels a point: a quarter fewer pixels to print on a sharp
+// laptop screen, which the paper grain hides.
+const tileRatio = () => (fast ? Math.min(ratio, 1.5) : ratio);
+// Printed tiles are kept for coming back to, up to a share of the memory the
+// device has: about 100 MB on a laptop with 4 GB or less, 250 MB otherwise.
+function tileBudget() {
+  const bytes = (memory <= 4 ? 100 : 250) * 1048576;
+  const each = Math.pow(Math.round(TILE * tileRatio()), 2) * 4;
+  return Math.max(60, Math.min(220, Math.floor(bytes / each)));
+}
 function evictTiles() {
-  if (tiles.size < 220) return;
+  const most = tileBudget();
+  if (tiles.size < most) return;
   const list = [...tiles.values()]
     .filter((t) => t.z > 0 && t.used < tileClock && !t.pending)
     .sort((a, b) => a.used - b.used);
-  for (const t of list.slice(0, tiles.size - 160)) dropTile(t);
+  for (const t of list.slice(0, tiles.size - Math.floor(most * 0.75))) dropTile(t);
 }
 function requestTile(z, tx, ty) {
   let printer = null;
@@ -523,7 +598,7 @@ function requestTile(z, tx, ty) {
     ts: tileScale(z),
     detail: tileScale(z) / base,
     box: tile.bounds,
-    px: Math.round(TILE * ratio),
+    px: Math.round(TILE * tileRatio()),
     slow: slowCpu,
   });
   return true;
@@ -876,6 +951,178 @@ function measure(font, track, name) {
   }
   return w;
 }
+/* ---------- lettering ---------- */
+// Painting the names is the slow part of a frame on a laptop without a
+// graphics chip. Where the browser allows, the page works out where every
+// name goes and a worker paints them, handing back the finished sheet.
+// Elsewhere they are painted on the page as before.
+const STROKES = [
+  "font",
+  "letterSpacing",
+  "textAlign",
+  "textBaseline",
+  "lineJoin",
+  "lineWidth",
+  "strokeStyle",
+  "fillStyle",
+  "globalAlpha",
+];
+const FRESH_STATE = {
+  font: "10px sans-serif",
+  letterSpacing: "0px",
+  textAlign: "start",
+  textBaseline: "alphabetic",
+  lineJoin: "miter",
+  lineWidth: 1,
+  strokeStyle: "#000",
+  fillStyle: "#000",
+  globalAlpha: 1,
+};
+// Stands in for a drawing context: it notes each stroke for the worker and
+// measures text on the page, where the layout needs the answer at once.
+function makeRecorder() {
+  const meter = document.createElement("canvas").getContext("2d");
+  const r = { ops: [], state: { ...FRESH_STATE }, stack: [] };
+  STROKES.forEach((name, code) =>
+    Object.defineProperty(r, name, {
+      get: () => r.state[name],
+      set: (v) => {
+        r.state[name] = v;
+        r.ops.push(code, v);
+      },
+    }),
+  );
+  const op = (code, n) =>
+    function (...args) {
+      r.ops.push(code);
+      for (let i = 0; i < n; i++) r.ops.push(args[i]);
+    };
+  r.fillText = op(9, 3);
+  r.strokeText = op(10, 3);
+  r.beginPath = op(11, 0);
+  r.arc = op(12, 5);
+  r.lineTo = op(13, 2);
+  r.fill = op(14, 0);
+  r.stroke = op(15, 0);
+  r.save = () => {
+    r.ops.push(16);
+    r.stack.push({ ...r.state });
+  };
+  r.restore = () => {
+    r.ops.push(17);
+    if (r.stack.length) r.state = r.stack.pop();
+  };
+  r.setTransform = r.clearRect = () => {};
+  r.measureText = (t) => {
+    if (meter.font !== r.state.font) meter.font = r.state.font;
+    if (spacing && meter.letterSpacing !== r.state.letterSpacing) meter.letterSpacing = r.state.letterSpacing;
+    return meter.measureText(t);
+  };
+  r.reset = () => {
+    r.ops = [];
+    r.state = { ...FRESH_STATE };
+    r.stack = [];
+  };
+  return r;
+}
+let letterer = null,
+  recorder = null,
+  letterBusy = false,
+  letterAsked = 0,
+  letterWatch = () => {};
+function letterOnPage() {
+  letterer?.terminate();
+  letterer = null;
+  if (labelBitmaps) {
+    // A sheet that has shown a worker's pictures can't be drawn on directly.
+    const fresh = labelCanvas.cloneNode();
+    labelCanvas.replaceWith(fresh);
+    labelCanvas = fresh;
+    labelBitmaps = null;
+  }
+  letterBusy = false;
+  if (!labelCtx) labelCtx = labelCanvas.getContext("2d");
+  if (width) {
+    labelCanvas.width = Math.round(width * ratio);
+    labelCanvas.height = Math.round(height * ratio);
+  }
+  labelView = null;
+  labelsDirty = true;
+}
+function setupLetterer() {
+  if (
+    params.has("pagelabels") ||
+    typeof OffscreenCanvas === "undefined" ||
+    typeof ImageBitmapRenderingContext === "undefined" ||
+    typeof Worker === "undefined"
+  )
+    return letterOnPage();
+  let worker;
+  try {
+    worker = new Worker("letterer-worker.js");
+  } catch {
+    return letterOnPage();
+  }
+  const give = () => {
+    clearTimeout(timer);
+    worker.terminate();
+    if (letterer === worker || !labelCtx) letterOnPage();
+  };
+  // Should the worker ever stop answering, the page takes the lettering back.
+  letterWatch = () => {
+    if (letterBusy && performance.now() - letterAsked > 4000) give();
+  };
+  const timer = setTimeout(give, 5000);
+  worker.onerror = give;
+  worker.onmessage = ({ data }) => {
+    if (data.type === "ready") {
+      clearTimeout(timer);
+      labelBitmaps = labelCanvas.getContext("bitmaprenderer");
+      if (!labelBitmaps) return give();
+      recorder = makeRecorder();
+      letterer = worker;
+      labelsDirty = true;
+    } else if (data.type === "unsupported") give();
+    else if (data.type === "drawn") letterArrived(data);
+  };
+  worker.postMessage({ type: "hello" });
+}
+function letterLabels(now) {
+  const view = { x: transform.x, y: transform.y, k: transform.k };
+  labelsDirty = false;
+  if (!letterer) {
+    labelCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    labelCtx.clearRect(0, 0, width, height);
+    ctx = labelCtx;
+    drawLabels();
+    ctx = tileCtx;
+    labelView = view;
+    labelDrawn = now;
+    shiftLayer(labelCanvas, null);
+    return;
+  }
+  recorder.reset();
+  ctx = recorder;
+  drawLabels();
+  ctx = tileCtx;
+  letterBusy = true;
+  letterAsked = now;
+  letterer.postMessage({ type: "draw", view, w: width, h: height, ratio, ops: recorder.ops, slow: slowCpu });
+  // Until the new sheet arrives, the last one rides along with the map.
+  if (labelView) shiftLayer(labelCanvas, labelView);
+}
+function letterArrived({ view, bitmap }) {
+  letterBusy = false;
+  if (!labelBitmaps) return bitmap.close?.();
+  if (labelCanvas.width !== bitmap.width || labelCanvas.height !== bitmap.height) {
+    labelCanvas.width = bitmap.width;
+    labelCanvas.height = bitmap.height;
+  }
+  labelBitmaps.transferFromImageBitmap(bitmap);
+  labelView = view;
+  labelDrawn = performance.now();
+  shiftLayer(labelCanvas, sameView(view) ? null : view);
+}
 function drawLabels() {
   const k = transform.k,
     detail = k / base;
@@ -943,8 +1190,8 @@ function drawLabels() {
     if (a <= 0.02) continue;
     const [x, y] = at(c.point);
     if (x < -12 || y < -12 || x > width + 12 || y > height + 12) continue;
-    if (target !== c && !fits(x - r - 2, y - r - 2, x + r + 2, y + r + 2)) continue;
-    ctx.globalAlpha = a * (target === c ? 0 : 1);
+    if (!quiz.on && !fits(x - r - 2, y - r - 2, x + r + 2, y + r + 2)) continue;
+    ctx.globalAlpha = a;
     ctx.lineWidth = 1;
     ctx.strokeStyle = "#3a2b1c";
     ctx.beginPath();
@@ -1028,8 +1275,9 @@ function drawLabels() {
         return;
       }
   };
+  // While practising, no names: only the oceans and the sheet's margin.
   for (const c of byArea) {
-    if (target && c === target) continue;
+    if (quiz.on) break;
     if (c.ring && ringAlpha(c) > 0.5) continue;
     if (!overlapsView(c.main)) continue;
     const [[l, t], [r, b]] = c.main;
@@ -1048,10 +1296,14 @@ function drawLabels() {
     const size = Math.min(26, (11 + Math.sqrt(detail) * 3) * scale);
     text(name, x, y, size, "Fell, Georgia, serif", "#33545a", "#c9d8d0a0", oceanAlpha * 0.85, Math.min(10, 3 + detail * 1.6));
   }
+  if (quiz.on) {
+    if (spacing) ctx.letterSpacing = "0px";
+    return;
+  }
 
   const nameAlpha = ramp(detail, 1.15, 1.5);
   for (const [c, x, y, a] of ringed) {
-    if (target === c || a < 0.5) continue;
+    if (a < 0.5) continue;
     const size = Math.min(12.5, 9.5 + detail * 0.5);
     const font = size.toFixed(1) + "px " + countryFont;
     ctx.font = font;
@@ -1272,6 +1524,52 @@ function overlapsView(b) {
 }
 
 /* ---------- highlights and effects ---------- */
+// The place a practice question is about: lit in gold while you name it,
+// green once found, and pulsing red when it is shown after a miss. A small
+// island also gets a ring, so it can't be missed.
+const QUIZ_TONES = {
+  ask: ["#f2c45a40", "#fff3c8", "#9a5b16"],
+  good: ["#6f9a4a55", "#f4f8dc", "#2f5a24"],
+  reveal: ["#c4462a66", "#fff0dc", "#8f2414"],
+};
+function drawQuizMark(m, now, k) {
+  const [fill, light, dark] = QUIZ_TONES[m.tone];
+  const pulse = m.tone === "reveal" && !reducedMotion.matches ? 0.82 + 0.18 * Math.sin((now - m.start) / 130) : 1;
+  border.save();
+  border.globalAlpha = pulse;
+  border.fillStyle = fill;
+  border.fill(m.shape);
+  border.strokeStyle = light;
+  border.lineWidth = 4.4 / k;
+  border.stroke(m.shape);
+  border.strokeStyle = dark;
+  border.lineWidth = 1.8 / k;
+  border.stroke(m.shape);
+  const [[l, t], [r, b]] = m.item.box;
+  if (Math.max(r - l, b - t) * k < 16) {
+    // A place too small to see gets a ring around it, and an answer being
+    // shown sends out ripples so the eye finds it.
+    const [x, y] = m.item.point;
+    border.globalAlpha = 1;
+    border.beginPath();
+    border.arc(x, y, 18 / k, 0, Math.PI * 2);
+    border.strokeStyle = light;
+    border.lineWidth = 5.5 / k;
+    border.stroke();
+    border.strokeStyle = dark;
+    border.lineWidth = 2.6 / k;
+    border.stroke();
+    if (m.tone === "reveal" && !reducedMotion.matches) {
+      const t = ((now - m.start) % 1100) / 1100;
+      border.globalAlpha = 1 - t;
+      border.lineWidth = 2 / k;
+      border.beginPath();
+      border.arc(x, y, (18 + 30 * t) / k, 0, Math.PI * 2);
+      border.stroke();
+    }
+  }
+  border.restore();
+}
 const effects = [];
 let selectedAt = 0;
 let outlineDirty = true;
@@ -1288,7 +1586,7 @@ function drawOutline(now) {
   border.lineJoin = border.lineCap = "round";
   const detail = k / base;
   const shapeOf = (c) => (detail >= 2.8 && c.hi ? c.hi.land : c.shape);
-  const moving = now - lastMotion < 180 || !!wheelGoal || !!inertia;
+  const moving = fast && (now - lastMotion < 180 || !!wheelGoal || !!inertia);
   const lifted = selected ? shapeOf(selected) : markShape(pinned);
   if (lifted) {
     // Everything else sinks back a little, and the chosen place lifts off
@@ -1337,6 +1635,7 @@ function drawOutline(now) {
     drawMark({ type: "country", country: selected, point: selected.point }, true, now);
   if (preview && !samePlace(preview, pinned) && !(preview.type === "country" && preview.country === selected))
     drawMark(preview, false, now);
+  if (quiz.mark) drawQuizMark(quiz.mark, now, k);
   if (hoveredRegion) {
     border.fillStyle = "#fff6d840";
     border.fill(hoveredRegion.shape);
@@ -1577,9 +1876,9 @@ function updateScaleBar() {
 const sameView = (v) => v.x === transform.x && v.y === transform.y && v.k === transform.k;
 // Whether a layer drawn at view v has been stretched or slid too far to keep
 // showing as a picture, or kept too long.
-function drifted(v, age, maxAge) {
+function drifted(v, age, maxAge, maxScale = 0.22) {
   const s = transform.k / v.k;
-  if (Math.abs(Math.log(s)) > 0.22 || age > maxAge) return true;
+  if (Math.abs(Math.log(s)) > maxScale || age > maxAge) return true;
   const dx = transform.x - v.x * s,
     dy = transform.y - v.y * s;
   return Math.abs(dx) > width * 0.3 || Math.abs(dy) > height * 0.3;
@@ -1596,8 +1895,13 @@ const stats = { frames: 0, tiles: 0, print: 0, draw: 0, last: performance.now(),
 let lastSea = 0;
 let lastKey = "";
 let settledOnce = false;
+// How long frames have been taking lately, to ease off on a slow machine.
+let frameGap = 16.7;
+let lastFrameAt = 0;
 function frame(now) {
   requestAnimationFrame(frame);
+  if (lastFrameAt) frameGap += (Math.min(250, now - lastFrameAt) - frameGap) * 0.15;
+  lastFrameAt = now;
   const began = performance.now();
   frameWork(now);
   spin(began, slowCpu);
@@ -1618,14 +1922,16 @@ function frameWork(now) {
   const moved = key !== lastKey;
   lastKey = key;
   const animate = mapActive && !reducedMotion.matches && !document.hidden;
-  // The water moves at 30 frames a second; that is plenty for a calm sea.
-  if (sea && (moved || (animate && now - lastSea > 31) || !lastSea)) {
+  // The water moves at 30 frames a second (20 in Performance); that is
+  // plenty for a calm sea.
+  const pace = fast ? 48 : 31;
+  if (sea && !flat && (moved || (animate && now - lastSea > pace) || !lastSea)) {
     sea.render(transform, transform.k / base, animate ? now / 1000 : 12, MAP, SHEET_PAD);
     lastSea = now;
   }
   if (debug) t = tick("sea", t);
   // Ships sail at the sea's pace too, unless the map itself is moving.
-  if (moved || (animate && now - lastShips > 31) || !lastShips) {
+  if (moved || (animate && now - lastShips > pace) || !lastShips) {
     drawShips(animate ? now : 4000);
     lastShips = now;
   }
@@ -1639,24 +1945,25 @@ function frameWork(now) {
     needsDraw = false;
     const t0 = performance.now();
     tileCtx.setTransform(drawRatio, 0, 0, drawRatio, 0, 0);
-    tileCtx.clearRect(0, 0, width, height);
     ctx = tileCtx;
+    if (flat && flatSea) drawFlatUnder();
+    else tileCtx.clearRect(0, 0, width, height);
     drawTiles();
+    if (flat && flatSea) drawFlatOver();
     stats.draw = performance.now() - t0;
     if (debug) t = tick("tiles", t);
   }
-  if (moved || labelsDirty || (labelView && !moving && !sameView(labelView))) {
-    if (!labelView || labelsDirty || !moving || drifted(labelView, now - labelDrawn, 260)) {
-      labelsDirty = false;
-      labelCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      labelCtx.clearRect(0, 0, width, height);
-      ctx = labelCtx;
-      drawLabels();
-      ctx = tileCtx;
-      labelView = { x: transform.x, y: transform.y, k: transform.k };
-      labelDrawn = now;
-      shiftLayer(labelCanvas, null);
-    } else shiftLayer(labelCanvas, labelView);
+  if ((labelCtx || letterer) && (moved || labelsDirty || (labelView && !sameView(labelView)))) {
+    // In High quality the names are lettered afresh on every frame the
+    // lettering can keep up with.
+    letterWatch();
+    // When frames run slow, the names ride along as a picture for longer
+    // before they are worked out again.
+    const slack = frameGap > 26;
+    const fresh =
+      !fast || !labelView || labelsDirty || !moving || drifted(labelView, now - labelDrawn, slack ? 450 : 260, slack ? 0.5 : 0.22);
+    if (fresh && !letterBusy) letterLabels(now);
+    else if (labelView) shiftLayer(labelCanvas, labelView);
     if (debug) t = tick("labels", t);
   }
   if (moved) {
@@ -1673,10 +1980,15 @@ function frameWork(now) {
   }
   if (!settled) settledOnce = false;
   const pulsing = pinned?.type === "city" && !reducedMotion.matches && now - selectedAt < 4000;
-  const animating = effects.length || pulsing || ((selected || pinned) && now - selectedAt < 500);
-  const outlineShown = selected || pinned || preview || hovered || hoveredRegion || effects.length;
+  if (quiz.mark && now > quiz.mark.until) {
+    quiz.mark = null;
+    outlineDirty = true;
+  }
+  const animating =
+    effects.length || pulsing || ((selected || pinned) && now - selectedAt < 500) || quiz.mark?.tone === "reveal";
+  const outlineShown = selected || pinned || preview || hovered || hoveredRegion || effects.length || quiz.mark;
   if (outlineDirty || animating || (outlineView && !sameView(outlineView))) {
-    if (outlineDirty || animating || !outlineView || !moving || !outlineShown || drifted(outlineView, now - outlineDrawn, 320)) {
+    if (outlineDirty || animating || !fast || !outlineView || !moving || !outlineShown || drifted(outlineView, now - outlineDrawn, 320)) {
       outlineDirty = false;
       drawOutline(now);
       outlineView = { x: transform.x, y: transform.y, k: transform.k };
@@ -1703,8 +2015,70 @@ function frameWork(now) {
     }
   }
 }
+// The still sea and the darkened edges, painted once per window size, for
+// drawing straight into the map in Performance without a graphics chip.
+let flatSea = null,
+  flatEdges = null;
+function makeFlatArt() {
+  const w = Math.max(1, Math.round(width)),
+    h = Math.max(1, Math.round(height));
+  const sheet = () => {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    return c;
+  };
+  // The same water as the page's own fallback: a pale sea, browner towards
+  // the corners, under the paper grain.
+  flatSea = sheet();
+  let pen = flatSea.getContext("2d");
+  const sx = w * 0.5 * 1.579,
+    sy = h * 0.45 * 1.579;
+  pen.save();
+  pen.translate(w * 0.5, h * 0.45);
+  pen.scale(sx, sy);
+  let g = pen.createRadialGradient(0, 0, 0, 0, 0, 1);
+  g.addColorStop(0, "#b9cbc2");
+  g.addColorStop(0.7, "#8faaa2");
+  g.addColorStop(1, "#4a3826");
+  pen.fillStyle = g;
+  pen.fillRect(-2, -2, 4, 4);
+  pen.restore();
+  pen.fillStyle = pen.createPattern(stock, "repeat");
+  pen.fillRect(0, 0, w, h);
+  flatEdges = sheet();
+  pen = flatEdges.getContext("2d");
+  pen.translate(w / 2, h / 2);
+  pen.scale(w / Math.SQRT2, h / Math.SQRT2);
+  g = pen.createRadialGradient(0, 0, 0, 0, 0, 1);
+  g.addColorStop(0.58, "rgba(42,26,12,0)");
+  g.addColorStop(0.82, "rgba(42,26,12,0.18)");
+  g.addColorStop(1, "rgba(28,16,6,0.36)");
+  pen.fillStyle = g;
+  pen.fillRect(-2, -2, 4, 4);
+  needsDraw = true;
+}
+function foldAlpha() {
+  return 1 - ramp(transform.k / base, 1.5, 3);
+}
+function drawFlatUnder() {
+  ctx.drawImage(flatSea, 0, 0, width, height);
+}
+function drawFlatOver() {
+  const alpha = foldAlpha();
+  if (alpha > 0) {
+    const { x, y, k } = transform;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.globalCompositeOperation = "multiply";
+    ctx.drawImage(folds, x - SHEET_PAD * k, y - SHEET_PAD * k, (MAP[0] + 2 * SHEET_PAD) * k, (MAP[1] + 2 * SHEET_PAD) * k);
+    ctx.restore();
+  }
+  ctx.drawImage(flatEdges, 0, 0, width, height);
+}
 function updateFolds() {
-  const alpha = 1 - ramp(transform.k / base, 1.5, 3);
+  if (flat) return;
+  const alpha = foldAlpha();
   if (alpha <= 0) {
     if (foldLayer.style.display !== "none") foldLayer.style.display = "none";
     return;
@@ -1903,38 +2277,512 @@ function focus(item, fly = true) {
   setMessage("");
   showProfile(item);
 }
-let streak = 0,
-  found = 0;
-function practice() {
+/* ---------- drawing quality ---------- */
+function setQuality(q) {
+  if (q === quality) return;
+  const tilesBefore = tileRatio();
+  quality = q;
+  try {
+    localStorage.setItem(QUALITY_KEY, q);
+  } catch {}
+  applyQuality();
+  sea?.resize(width, height, seaRatio(drawRatio));
+  if (tileRatio() !== tilesBefore) clearTiles();
+  if (!fast && drawRatio !== ratio) setDrawRatio(ratio, performance.now());
+  labelsDirty = outlineDirty = needsDraw = true;
+  lastSea = 0;
+  updateFolds();
+}
+function closeQuality() {
+  $("qualityPanel").hidden = true;
+  $("settings").setAttribute("aria-expanded", "false");
+}
+function setupQuality() {
+  const panel = $("qualityPanel");
+  $("settings").onclick = () => {
+    const open = panel.hidden;
+    closeQuality();
+    if (!open) return;
+    panel.querySelector(`input[value="${quality}"]`).checked = true;
+    panel.hidden = false;
+    $("settings").setAttribute("aria-expanded", "true");
+    panel.querySelector("input:checked").focus({ preventScroll: true });
+  };
+  panel.addEventListener("change", (e) => setQuality(e.target.value));
+  panel.onsubmit = (e) => {
+    e.preventDefault();
+    closeQuality();
+  };
+  document.addEventListener("pointerdown", (e) => {
+    if (!panel.hidden && !panel.contains(e.target) && e.target !== $("settings")) closeQuality();
+  });
+}
+
+/* ---------- practice ---------- */
+// Practice works like a set of flash cards: pick the places (the world, a
+// continent or the US states), how you are asked (find it on the map or type
+// its name) and the kind of round. In a Learn round a place you miss comes
+// back later until you have got it; a Test round asks each place once and
+// marks you at the end. The bar at the bottom keeps the score as you go.
+// Territories and other places that aren't countries in their own right are
+// left out, leaving the 193 UN members, Kosovo, Palestine, Taiwan and the
+// Vatican.
+const NOT_COUNTRIES = new Set([
+  "American Samoa", "Anguilla", "Antarctica", "Aruba", "Ashmore and Cartier Islands",
+  "Bermuda", "British Indian Ocean Territory", "British Virgin Islands", "Cayman Islands",
+  "Cook Islands", "Curaçao", "Faroe Islands", "Falkland Islands", "French Polynesia",
+  "French Southern and Antarctic Lands", "Greenland", "Guam", "Guernsey",
+  "Heard Island and McDonald Islands", "Hong Kong", "Australian Indian Ocean Territories",
+  "Isle of Man", "Jersey", "Macau", "Montserrat", "Turkish Republic of Northern Cyprus",
+  "Northern Mariana Islands", "New Caledonia", "Niue", "Norfolk Island", "Pitcairn Islands",
+  "Puerto Rico", "South Georgia and the South Sandwich Islands", "Saint Helena",
+  "Siachen Glacier", "Sint Maarten", "Somaliland", "Saint Barthélemy", "Saint Martin",
+  "Saint Pierre and Miquelon", "Turks and Caicos Islands", "United States Virgin Islands",
+  "Western Sahara", "Wallis and Futuna", "Åland",
+]);
+const QUIZ_SETS = [
+  ["world", "Whole world"],
+  ["Africa", "Africa"],
+  ["Asia", "Asia"],
+  ["Europe", "Europe"],
+  ["North America", "North America"],
+  ["South America", "South America"],
+  ["Oceania", "Oceania"],
+  ["us", "US states"],
+];
+// Other names a typed answer may use.
+const ALSO_CALLED = {
+  "United States of America": ["United States", "USA", "US", "America"],
+  "United Kingdom": ["UK", "Britain", "Great Britain"],
+  "Democratic Republic of the Congo": ["DRC", "DR Congo", "Congo Kinshasa"],
+  "Republic of the Congo": ["Congo", "Congo Brazzaville"],
+  "People's Republic of China": ["China"],
+  "Czech Republic": ["Czechia"],
+  "Ivory Coast": ["Cote d'Ivoire"],
+  Eswatini: ["Swaziland"],
+  "North Macedonia": ["Macedonia"],
+  "East Timor": ["Timor-Leste"],
+  Myanmar: ["Burma"],
+  "Cape Verde": ["Cabo Verde"],
+  "Vatican City": ["Vatican", "Holy See"],
+  "Federated States of Micronesia": ["Micronesia"],
+  "United Arab Emirates": ["UAE"],
+  "Bosnia and Herzegovina": ["Bosnia"],
+  "Central African Republic": ["CAR"],
+  Turkey: ["Turkiye"],
+  Netherlands: ["Holland"],
+  Russia: ["Russian Federation"],
+  "São Tomé and Príncipe": ["Sao Tome"],
+};
+const QUIZ_KEY = "atlas-practice";
+const quiz = {
+  on: false,
+  opts: { set: "world", ask: "find", round: "learn", count: "all", timer: "off" },
+  queue: [],
+  current: null,
+  total: 0,
+  right: 0,
+  missed: [],
+  done: 0,
+  tries: 0,
+  started: 0,
+  limit: 0,
+  busy: false,
+  mark: null,
+  clock: 0,
+  view: null,
+  moved: false,
+  hold: 0,
+};
+try {
+  Object.assign(quiz.opts, JSON.parse(localStorage.getItem(QUIZ_KEY) || "{}"));
+} catch {}
+const usOf = () => countries.find((c) => c.key === "united-states-of-america");
+function quizContinent(c) {
+  const k = c.profile.continent || "";
+  if (!k.startsWith("Seven seas")) return k;
+  return /Africa/.test(c.profile.region) ? "Africa" : "Asia";
+}
+// The places a set asks about, or null while the US states are still loading.
+function quizPool(set) {
+  if (set === "us") {
+    const us = usOf();
+    if (!us?.hi) return null;
+    return us.hi.regions
+      .filter((r) => r.name !== "District of Columbia")
+      .map((r) => ({ kind: "state", name: r.name, region: r, country: us, point: r.point, box: r.bounds }));
+  }
+  return countries
+    .filter((c) => !NOT_COUNTRIES.has(c.name) && (set === "world" || quizContinent(c) === set))
+    .map((c) => ({ kind: "country", name: c.name, country: c, point: c.point, box: c.main }));
+}
+function quizSetSize(set) {
+  return set === "us" ? 50 : quizPool(set).length;
+}
+const shuffle = (list) => {
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
+};
+const clockText = (ms) => {
+  const t = Math.max(0, Math.round(ms / 1000));
+  return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
+};
+// Where a set is seen whole.
+function quizHome(animated = true) {
+  const set = quiz.opts.set;
+  if (set === "world") return worldView(animated);
+  if (set === "us") {
+    const [[l, t], [r, b]] = usOf().main;
+    const scale = Math.min((width * 0.86) / (r - l), (height * 0.7) / (b - t));
+    return camera(...projection.invert([(l + r) / 2, (t + b) / 2 + 2]), scale, animated);
+  }
+  // Fit every place in the set. A huge country (Russia in Europe) counts only
+  // near its middle, so it does not shrink the rest of the set.
+  const pool = quizPool(set);
+  if (!pool?.length) return worldView(animated);
+  let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+  for (const { box, point } of pool) {
+    // The map does not wrap, so Samoa and Tonga sit at the far left. They are
+    // shown when asked for rather than shrinking the whole Pacific to a strip.
+    if (set === "Oceania" && point[0] < MAP[0] / 2) continue;
+    const reach = 14;
+    l = Math.min(l, Math.max(box[0][0], point[0] - reach));
+    t = Math.min(t, Math.max(box[0][1], point[1] - reach));
+    r = Math.max(r, Math.min(box[1][0], point[0] + reach));
+    b = Math.max(b, Math.min(box[1][1], point[1] + reach));
+  }
+  // Leave room for the bar at the foot and the buttons along the top.
+  const bar = $("quizBar").offsetHeight || 140;
+  const room = Math.max(120, height - bar - 90);
+  const scale = Math.min((width * 0.9) / (r - l), room / (b - t), base * 14);
+  const [lon, lat] = projection.invert([(l + r) / 2, (t + b) / 2]);
+  const [x, y] = projection([lon, lat]);
+  // Shift the middle up by half the bar so the set sits in the open space.
+  camera(...projection.invert([x, y + (bar - 70) / 2 / scale]), scale, animated);
+}
+// Brings a place into view, not too close, for a question or an answer.
+function quizShow(item, animated = true) {
+  const [[l, t], [r, b]] = item.box;
+  const scale = Math.max(
+    base * 1.2,
+    Math.min(base * 14, (width * 0.28) / Math.max(r - l, 0.5), (height * 0.28) / Math.max(b - t, 0.5)),
+  );
+  camera(...projection.invert([(l + r) / 2, (t + b) / 2]), scale, animated);
+}
+// Whether a place can be made out where the map is now.
+function quizVisible(item) {
+  const [x, y] = transform.apply(item.point);
+  const [[l, t], [r, b]] = item.box;
+  const span = Math.max(r - l, b - t) * transform.k;
+  return x > 40 && y > 70 && x < width - 40 && y < height - 140 && (span > 8 || (item.kind === "country" && item.country.ring));
+}
+function setQuizMark(item, tone, ms) {
+  const shape = item.kind === "state" ? item.region.shape : countryShape(item.country);
+  quiz.mark = { item, shape, tone, start: performance.now(), until: ms ? performance.now() + ms : Infinity };
+  outlineDirty = true;
+}
+function readSetup() {
+  const form = $("quizSetup");
+  for (const key of ["set", "ask", "round", "count", "timer"]) {
+    const v = form.querySelector(`input[name="q${key}"]:checked`)?.value;
+    if (v) quiz.opts[key] = v;
+  }
+  try {
+    localStorage.setItem(QUIZ_KEY, JSON.stringify(quiz.opts));
+  } catch {}
+}
+function showSetup() {
   enterMap();
+  dismissProfile();
+  clearPin();
+  closeQuality();
+  $("quizDone").hidden = true;
+  // Opening the options in the middle of a round pauses it.
+  if (quiz.on && !quiz.paused) {
+    quiz.paused = performance.now();
+    $("quizBar").hidden = true;
+  }
+  const form = $("quizSetup");
+  for (const key of ["set", "ask", "round", "count", "timer"]) {
+    const box = form.querySelector(`input[name="q${key}"][value="${CSS.escape(quiz.opts[key])}"]`);
+    if (box) box.checked = true;
+  }
+  updateAllCount();
+  form.hidden = false;
+  $("practice").setAttribute("aria-pressed", "true");
+  form.querySelector("input:checked")?.focus({ preventScroll: true });
+}
+function updateAllCount() {
+  const set = $("quizSetup").querySelector('input[name="qset"]:checked')?.value || "world";
+  $("quizAll").textContent = "All " + quizSetSize(set);
+}
+function buildSetup() {
+  const box = $("quizSets");
+  for (const [value, label] of QUIZ_SETS) {
+    const row = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "qset";
+    input.value = value;
+    const span = document.createElement("span");
+    span.textContent = label;
+    row.append(input, span);
+    box.append(row);
+  }
+  $("quizSetup").addEventListener("change", updateAllCount);
+  $("quizSetup").onsubmit = (e) => {
+    e.preventDefault();
+    readSetup();
+    startQuiz();
+  };
+  $("quizCancel").onclick = () => {
+    $("quizSetup").hidden = true;
+    if (!quiz.on) stopQuiz();
+    else resumeQuiz();
+  };
+  $("quizSkip").onclick = () => quizMiss(null, true);
+  $("quizRestart").onclick = () => startQuiz();
+  $("quizOptions").onclick = showSetup;
+  $("quizEnd").onclick = () => finishQuiz();
+  $("quizAgain").onclick = () => startQuiz();
+  $("quizChange").onclick = showSetup;
+  $("quizLeave").onclick = () => explore();
+  $("quizRetry").onclick = () => startQuiz(quiz.missed.slice());
+  $("quizAnswer").onsubmit = (e) => {
+    e.preventDefault();
+    quizTyped($("quizInput").value);
+  };
+}
+async function startQuiz(only) {
+  enterMap();
+  dismissProfile();
   clearPin();
   preview = null;
-  const pool = countries.filter(
-    (c) => c.threshold < 1.1 && c !== target && c.name !== "Antarctica",
-  );
-  target = pool[Math.floor(Math.random() * pool.length)];
-  dismissProfile();
-  if (transform.k / base > worldFill() * 1.3) worldView();
+  $("quizSetup").hidden = $("quizDone").hidden = true;
+  const set = quiz.opts.set;
+  let pool = quizPool(set);
+  if (!pool) {
+    // The US states come with the country's detail; fetch it first.
+    setQuizNote("Unrolling the map of the states…");
+    quizHome();
+    loadCountryDetail(usOf());
+    const asked = performance.now();
+    while (!usOf().hi && performance.now() - asked < 15000) await new Promise((done) => setTimeout(done, 120));
+    pool = quizPool(set);
+    if (!pool) return setQuizNote("The states could not load. Try again in a moment.");
+  }
+  if (only?.length) pool = pool.filter((item) => only.some((m) => m.name === item.name));
+  shuffle(pool);
+  const count = quiz.opts.count === "all" || only?.length ? pool.length : Math.min(pool.length, +quiz.opts.count);
+  quiz.queue = pool.slice(0, count);
+  for (const item of quiz.queue) item.missed = false;
+  quiz.total = quiz.queue.length;
+  quiz.right = quiz.done = 0;
+  quiz.missed = [];
+  quiz.on = true;
+  quiz.paused = 0;
+  quiz.started = performance.now();
+  quiz.limit = /^\d+$/.test(quiz.opts.timer) ? +quiz.opts.timer * 1000 : 0;
+  quiz.mark = null;
+  clearTimeout(quiz.hold);
+  quiz.busy = false;
   document.body.classList.add("practicing");
+  document.body.classList.toggle("naming", quiz.opts.ask === "name");
   $("practice").setAttribute("aria-pressed", "true");
-  setMessage("Find " + target.name, "quest");
-  updateScore();
+  $("quizBar").hidden = false;
+  $("quizAnswer").hidden = quiz.opts.ask !== "name";
+  $("quizClock").hidden = quiz.opts.timer === "off";
+  setMessage("");
+  labelsDirty = true;
+  clearInterval(quiz.clock);
+  quiz.clock = setInterval(tickQuiz, 250);
+  tickQuiz();
+  if (quiz.opts.ask === "find") quizHome();
+  nextQuestion();
 }
-function updateScore() {
-  const score = $("score");
-  score.hidden = !target;
-  score.textContent = found
-    ? found + " found" + (streak > 1 ? " · " + streak + " in a row" : "")
-    : "Click the country on the map";
+function resumeQuiz() {
+  if (!quiz.paused) return;
+  quiz.started += performance.now() - quiz.paused;
+  quiz.paused = 0;
+  $("quizBar").hidden = false;
+}
+function tickQuiz() {
+  if (!quiz.on || quiz.paused) return;
+  const spent = performance.now() - quiz.started;
+  if (quiz.opts.timer === "up") $("quizClock").textContent = clockText(spent);
+  else if (quiz.limit) {
+    $("quizClock").textContent = clockText(quiz.limit - spent);
+    $("quizClock").classList.toggle("late", quiz.limit - spent < 15000);
+    if (spent >= quiz.limit) finishQuiz(true);
+  }
+}
+function updateQuizBar() {
+  $("quizRight").textContent = quiz.right + "/" + quiz.total;
+  $("quizWrong").textContent = quiz.missed.length;
+  $("quizLeft").textContent = quiz.total - quiz.done;
+  $("quizFill").style.width = ((100 * quiz.done) / Math.max(1, quiz.total)).toFixed(1) + "%";
+}
+function setQuizNote(text, tone = "") {
+  const note = $("quizNote");
+  note.textContent = text;
+  note.className = tone;
+}
+function nextQuestion() {
+  quiz.busy = false;
+  quiz.tries = 0;
+  setQuizNote("");
+  updateQuizBar();
+  if (!quiz.queue.length) return finishQuiz();
+  const item = (quiz.current = quiz.queue.shift());
+  target = item.kind === "state" ? item.region : item.country;
+  const prompt = $("quizPrompt");
+  prompt.textContent = "";
+  if (quiz.opts.ask === "name") {
+    prompt.append(item.kind === "state" ? "Which state is this?" : "Which country is this?");
+    setQuizMark(item, "ask", 0);
+    quizShow(item);
+    const input = $("quizInput");
+    input.value = "";
+    if (matchMedia("(pointer: fine)").matches) input.focus({ preventScroll: true });
+  } else {
+    const b = document.createElement("b");
+    b.textContent = item.name;
+    prompt.append("Find ", b);
+    quiz.mark = null;
+    outlineDirty = true;
+    if (quiz.moved) quizHome();
+  }
+  quiz.moved = false;
+  labelsDirty = true;
+}
+// A click on the map while practising.
+function quizClick(cursor, point) {
+  const item = quiz.current;
+  if (!item || quiz.busy || quiz.paused || quiz.opts.ask !== "find") return;
+  const c = countryAt(cursor);
+  let hit = c;
+  if (item.kind === "state") hit = c === item.country ? regionAt(c, point) : null;
+  if (!c) return inkDrop(point, "#2c4b55");
+  const ok = item.kind === "state" ? hit === item.region : c === item.country;
+  if (ok) return quizRight(point);
+  const what = item.kind === "state" && c === item.country ? (hit ? hit.name : "") : c.name;
+  quizMiss(point, false, what);
+}
+function quizRight(point) {
+  const item = quiz.current;
+  quiz.busy = true;
+  quiz.done++;
+  if (!item.missed) quiz.right++;
+  if (point) stamp(point, true);
+  setQuizMark(item, "good", 1000);
+  setQuizNote(item.missed ? "Got it this time: " + item.name + "." : "Right! " + item.name + ".", "good");
+  updateQuizBar();
+  quiz.hold = setTimeout(nextQuestion, reducedMotion.matches ? 500 : 900);
+}
+// A wrong answer, or "Show me". In a Learn round a place gets three tries
+// before it is shown; then it comes back a few questions later.
+function quizMiss(point, giveUp, what) {
+  const item = quiz.current;
+  if (!item || quiz.busy) return;
+  if (!item.missed) {
+    item.missed = true;
+    quiz.missed.push(item);
+  }
+  quiz.tries++;
+  if (point) stamp(point, false);
+  const learn = quiz.opts.round === "learn";
+  const find = quiz.opts.ask === "find";
+  if (find && learn && !giveUp && quiz.tries < 3) {
+    setQuizNote((what ? "That is " + what + ". " : "Not quite. ") + "Try again.", "bad");
+    updateQuizBar();
+    return;
+  }
+  quiz.busy = true;
+  if (learn) quiz.queue.splice(Math.min(quiz.queue.length, 3 + Math.floor(Math.random() * 3)), 0, item);
+  else quiz.done++;
+  updateQuizBar();
+  setQuizNote((what ? "That is " + what + ". " : "") + "Here is " + item.name + ".", "bad");
+  setQuizMark(item, "reveal", 2200);
+  if (!quizVisible(item)) {
+    quizShow(item);
+    quiz.moved = true;
+  }
+  quiz.hold = setTimeout(nextQuestion, reducedMotion.matches ? 1400 : 2200);
+}
+const foldName = (s) => fold(s).replace(/^the /, "");
+function quizTyped(text) {
+  const item = quiz.current;
+  if (!item || quiz.busy) return;
+  const said = foldName(text);
+  if (!said) return;
+  const names = [item.name, item.kind === "country" ? item.country.short : "", ...(ALSO_CALLED[item.name] || [])]
+    .filter(Boolean)
+    .map(foldName);
+  if (names.some((n) => n === said || (n.length > 4 && nearly(n, said)))) quizRight(null);
+  else quizMiss(null, true, "");
+}
+function finishQuiz(timeUp) {
+  if (!quiz.on) return;
+  clearTimeout(quiz.hold);
+  clearInterval(quiz.clock);
+  const spent = performance.now() - quiz.started;
+  quiz.current = null;
+  quiz.busy = true;
+  quiz.mark = null;
+  outlineDirty = true;
+  updateQuizBar();
+  const asked = quiz.done;
+  const pct = asked ? Math.round((100 * quiz.right) / quiz.total) : 0;
+  $("quizScore").textContent = quiz.right + " of " + quiz.total + " right" + (asked ? " · " + pct + "%" : "");
+  const set = QUIZ_SETS.find(([v]) => v === quiz.opts.set)?.[1] || "";
+  const parts = [set, quiz.opts.round === "learn" ? "Learn" : "Test", "time " + clockText(timeUp ? quiz.limit : spent)];
+  if (timeUp) parts.push("time ran out with " + (quiz.total - quiz.done) + " left");
+  else if (quiz.done < quiz.total) parts.push((quiz.total - quiz.done) + " not asked");
+  $("quizSummary").textContent = parts.join(" · ");
+  const list = $("quizMissed");
+  list.textContent = "";
+  for (const item of quiz.missed) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = item.name;
+    b.onclick = () => {
+      quizShow(item);
+      setQuizMark(item, "reveal", 2600);
+    };
+    li.append(b);
+    list.append(li);
+  }
+  $("quizMissedBox").hidden = !quiz.missed.length;
+  $("quizRetry").hidden = !quiz.missed.length;
+  $("quizBar").hidden = true;
+  $("quizDone").hidden = false;
+  $("quizDone").querySelector(".pill:not([hidden])")?.focus({ preventScroll: true }) ||
+    $("quizAgain").focus({ preventScroll: true });
+}
+function stopQuiz() {
+  clearTimeout(quiz.hold);
+  clearInterval(quiz.clock);
+  quiz.on = false;
+  quiz.paused = 0;
+  quiz.current = null;
+  quiz.mark = null;
+  target = null;
+  outlineDirty = labelsDirty = true;
+  document.body.classList.remove("practicing", "naming");
+  $("practice").setAttribute("aria-pressed", "false");
+  $("quizBar").hidden = $("quizSetup").hidden = $("quizDone").hidden = true;
+}
+function practice() {
+  showSetup();
 }
 function explore() {
   enterMap();
   clearPin();
-  target = null;
-  streak = 0;
-  document.body.classList.remove("practicing");
-  $("practice").setAttribute("aria-pressed", "false");
-  updateScore();
+  stopQuiz();
   reset();
 }
 
@@ -2192,7 +3040,7 @@ function clearPin() {
   requestDraw();
 }
 function goTo(entry) {
-  if (target) explore();
+  if (quiz.on) stopQuiz();
   preview = null;
   pinned = null;
   if (entry.type === "country") {
@@ -2388,6 +3236,7 @@ function tint(hex, amount) {
   );
 }
 async function start() {
+  setupLetterer();
   const bar = $("loadBar");
   let loaded = 0;
   const names = ["countries", "states", "labels", "profiles", "hydro"];
@@ -2512,40 +3361,21 @@ async function start() {
     const cursor = d3.pointer(e, canvas);
     const point = transform.invert(cursor);
     const item = countryAt(cursor);
-    if (!target) clearPin();
+    if (quiz.on) return quizClick(cursor, point);
+    clearPin();
     if (!item) {
       inkDrop(point, "#2c4b55");
-      if (!target) dismissProfile();
+      dismissProfile();
       return;
     }
-    if (target) {
-      if (item === target) {
-        const solved = target.name;
-        found++;
-        streak++;
-        stamp(point, true);
-        selected = item;
-        selectedAt = performance.now();
-        updateScore();
-        setMessage("Well found! That is " + solved + ".", "good");
-        setTimeout(() => {
-          selected = null;
-          practice();
-          setMessage("Now find " + target.name, "quest");
-        }, reducedMotion.matches ? 500 : 1100);
-      } else {
-        streak = 0;
-        stamp(point, false);
-        setMessage("That is " + item.name + ". Find " + target.name, "bad");
-        updateScore();
-      }
-    } else {
-      inkDrop(point);
-      focus(item, false);
-    }
+    inkDrop(point);
+    focus(item, false);
   });
   setupSearch();
-  $("practice").onclick = () => (target ? explore() : practice());
+  buildSetup();
+  setupQuality();
+  $("practice").onclick = () =>
+    quiz.on || !$("quizSetup").hidden || !$("quizDone").hidden ? explore() : practice();
   $("explore").onclick = explore;
   $("home").onclick = goHome;
   $("homePractice").onclick = practice;
@@ -2557,6 +3387,15 @@ async function start() {
   $("expand").onclick = () =>
     expandProfile($("expand").getAttribute("aria-expanded") !== "true");
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("qualityPanel").hidden) {
+      closeQuality();
+      $("settings").focus();
+      return;
+    }
+    if (e.key === "Escape" && !$("quizSetup").hidden) {
+      $("quizCancel").click();
+      return;
+    }
     if (e.key === "Escape" && pinned && document.activeElement !== $("query")) clearPin();
     if (e.key === "Escape" && !$("profile").hidden) {
       dismissProfile();
@@ -2676,11 +3515,10 @@ function descend() {
     );
 }
 function goHome() {
-  target = null;
+  stopQuiz();
+  closeQuality();
   pinned = preview = null;
   hovered = null;
-  document.body.classList.remove("practicing");
-  updateScore();
   reset();
   $("mapPage").inert = true;
   mapActive = false;

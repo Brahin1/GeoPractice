@@ -732,8 +732,7 @@ body:has(#mapPage > .creases) {
 .mapbar,
 .controls,
 #location,
-#message:not(:empty),
-#score {
+#message:not(:empty) {
   border: 3px double #5c4630;
   background:
     var(--grain),
@@ -747,7 +746,6 @@ body:has(#mapPage > .creases) {
 .pill,
 #location,
 #message,
-#score,
 .controls button {
   font-family: Fell, Georgia, serif;
 }
@@ -936,14 +934,6 @@ body:has(#mapPage > .creases) {
   60% { transform: translateX(calc(-50% - 4px)); }
   80% { transform: translateX(calc(-50% + 2px)); }
 }
-#score {
-  position: absolute;
-  right: 12px;
-  top: max(12px, env(safe-area-inset-top));
-  padding: 8px 14px;
-  font-size: 14px;
-  font-style: italic;
-}
 #debug {
   position: absolute;
   right: 12px;
@@ -1023,9 +1013,6 @@ body:has(#mapPage > .creases) {
   }
   #scalebar {
     bottom: calc(max(16px, env(safe-area-inset-bottom)) + 46px);
-  }
-  #score {
-    top: 66px;
   }
   #location {
     min-width: 0;
@@ -1178,4 +1165,323 @@ body:has(#mapPage > .creases) {
   #results li:hover {
     background: #ead9b3;
   }
+}
+/* Performance on a machine without a graphics chip: the sea, the folds and
+   the dark edges are painted into the map itself. */
+.flat #sea,
+.flat #folds,
+.flat #vignette {
+  display: none;
+}
+
+/* Drawing quality, practice options and results: parchment cards. */
+.card,
+#quizBar {
+  position: absolute;
+  z-index: 5;
+  border: 3px double #5c4630;
+  background:
+    var(--grain),
+    linear-gradient(#f6ecd4, #ecdcb8);
+  box-shadow:
+    0 10px 30px #1d120a66,
+    inset 0 0 18px #8a5d2c2a;
+  color: var(--ink);
+  font-family: Fell, Georgia, serif;
+}
+.card[hidden],
+#quizBar[hidden] {
+  display: none;
+}
+.card h2 {
+  margin: 0 0 8px;
+  font: 24px/1.15 FellSC, Georgia, serif;
+  letter-spacing: 0.6px;
+}
+.card h3 {
+  margin: 12px 0 6px;
+  font: italic 16px Fell, Georgia, serif;
+}
+#qualityPanel {
+  right: 70px;
+  top: 50%;
+  transform: translateY(-20%);
+  width: min(330px, calc(100% - 90px));
+  padding: 14px 16px 10px;
+}
+.choice {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+.choice input {
+  flex: none;
+  width: auto;
+  padding: 0;
+  margin: 5px 0 0;
+  accent-color: #7d1f14;
+}
+.choice i {
+  font-size: 13px;
+  color: #7d1f14;
+}
+.choice small {
+  display: block;
+  font-size: 14px;
+  color: #5e4a33;
+}
+#quizSetup,
+#quizDone {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(520px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 16px 18px 14px;
+}
+#quizSetup fieldset {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 0;
+  padding: 8px 0 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#quizSetup legend {
+  float: left;
+  width: 100%;
+  padding: 0 0 4px;
+  font: 13px FellSC, Georgia, serif;
+  letter-spacing: 0.8px;
+  color: #6b5338;
+}
+#quizSetup label {
+  position: relative;
+}
+#quizSetup label {
+  cursor: pointer;
+}
+#quizSetup label input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  margin: 0;
+  pointer-events: none;
+}
+#quizSetup label span {
+  display: inline-block;
+  padding: 5px 11px;
+  border: 1px solid #9b805b;
+  border-radius: 14px;
+  background: #fbf4e2a0;
+  font-size: 15px;
+}
+#quizSetup label small {
+  font-style: italic;
+  color: #6b5338;
+}
+#quizSetup input:checked + span {
+  background: var(--grain) #7d1f14;
+  border-color: #5b150d;
+  color: #fff6e4;
+}
+#quizSetup input:checked + span small {
+  color: #f3dcc0;
+}
+#quizSetup input:focus-visible + span {
+  outline: 2px solid #2c4b55;
+  outline-offset: 2px;
+}
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+.card-actions button,
+.quiz-tools button {
+  border: 1px solid #9b805b;
+  background: #fbf4e2a0;
+  border-radius: 14px;
+  padding: 5px 12px;
+  font: 15px Fell, Georgia, serif;
+  color: var(--ink);
+}
+.card-actions .pill {
+  background: var(--grain) #7d1f14;
+  border-color: #5b150d;
+  color: #fff6e4;
+  font-family: FellSC, Georgia, serif;
+}
+.card-actions button[hidden] {
+  display: none;
+}
+#quizSummary {
+  margin: 0;
+  font-style: italic;
+  color: #5e4a33;
+}
+#quizMissed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 30vh;
+  overflow: auto;
+}
+#quizMissed button {
+  border: 1px solid #b0745c;
+  background: #f7e2d2;
+  border-radius: 12px;
+  padding: 3px 10px;
+  font-family: Fell, Georgia, serif;
+  color: #7d1f14;
+}
+#quizBar {
+  left: 50%;
+  bottom: max(14px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 24px));
+  padding: 10px 14px 9px;
+  text-align: center;
+}
+#quizPrompt {
+  margin: 0;
+  font-size: 21px;
+  line-height: 1.2;
+}
+#quizPrompt b {
+  font-family: FellSC, Georgia, serif;
+  font-weight: normal;
+  letter-spacing: 0.6px;
+  color: #7d1f14;
+}
+#quizNote {
+  margin: 2px 0 0;
+  min-height: 1.3em;
+  font-size: 15px;
+  font-style: italic;
+  color: #5e4a33;
+}
+#quizNote.good {
+  color: #2f5a24;
+}
+#quizNote.bad {
+  color: #8f2414;
+}
+#quizAnswer {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin: 6px 0 2px;
+  border: 0;
+}
+#quizAnswer[hidden] {
+  display: none;
+}
+#quizInput {
+  flex: 1;
+  max-width: 300px;
+  border: 1px solid #9b805b;
+  background: #fffaf0;
+  border-radius: 3px;
+  padding: 6px 9px;
+}
+#quizAnswer .pill {
+  font-size: 15px;
+  padding: 4px 14px;
+  border-radius: 14px;
+  border: 1px solid #5b150d;
+  background: var(--grain) #7d1f14;
+  color: #fff6e4;
+}
+.quiz-stats {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  margin-top: 4px;
+  font-size: 14px;
+  color: #5e4a33;
+}
+.quiz-stats b {
+  font: 17px FellSC, Georgia, serif;
+  color: var(--ink);
+}
+#quizClock {
+  font-variant-numeric: tabular-nums;
+  font-weight: bold;
+}
+#quizClock.late {
+  color: #8f2414;
+}
+.quiz-track {
+  height: 4px;
+  margin: 6px 0 7px;
+  background: #5c463025;
+}
+.quiz-track i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: #7d1f14;
+  transition: width 0.4s;
+}
+.quiz-tools {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.quiz-tools button {
+  font-size: 14px;
+  padding: 3px 11px;
+}
+.card-actions button:hover,
+.quiz-tools button:hover,
+#quizMissed button:hover {
+  background: #e2cfa6;
+}
+.practicing #location,
+.practicing #scalebar,
+.practicing #message,
+.practicing #banner {
+  display: none;
+}
+@media (max-width: 650px) {
+  #quizBar {
+    padding: 8px 10px 7px;
+  }
+  #quizPrompt {
+    font-size: 18px;
+  }
+  .quiz-stats {
+    gap: 10px;
+  }
+  #qualityPanel {
+    top: auto;
+    bottom: 12px;
+    right: 62px;
+    transform: none;
+  }
+}
+#quizSetup,
+#qualityPanel {
+  display: block;
+}
+#quizSetup small,
+.choice small {
+  font: italic 13px Fell, Georgia, serif;
+  letter-spacing: 0;
+  text-transform: none;
 }
