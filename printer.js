@@ -527,6 +527,10 @@ function createPrinter(send, inWorker) {
           await ready;
           const t0 = performance.now();
           const image = print(message);
+          if (message.slow > 1) {
+            const until = t0 + (performance.now() - t0) * message.slow;
+            while (performance.now() < until);
+          }
           const ms = performance.now() - t0;
           send({ type: "tile", key: message.key, ver: message.ver, image, ms }, inWorker ? [image] : []);
           break;

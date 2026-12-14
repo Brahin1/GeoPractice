@@ -21,8 +21,23 @@ const projection = d3
   .scale(960 / (2 * Math.PI))
   .translate([480, 240]);
 const path = d3.geoPath(projection);
-const bench = new URLSearchParams(location.search).has("bench");
-const debug = bench || new URLSearchParams(location.search).has("debug");
+const params = new URLSearchParams(location.search);
+const bench = params.has("bench");
+const debug = bench || params.has("debug");
+// For testing on a fast machine as if it were a weak laptop: ?lowend makes
+// every frame and every printed tile take four times as long, and pretends
+// there are two cores, 2 GB of memory and no graphics chip. ?cpu=N sets the
+// slowdown alone, ?nogl turns off the graphics chip alone.
+const lowEnd = params.has("lowend");
+const slowCpu = Math.max(1, +params.get("cpu") || (lowEnd ? 4 : 1));
+const noGL = lowEnd || params.has("nogl");
+const cores = lowEnd ? 2 : navigator.hardwareConcurrency || 2;
+const memory = lowEnd ? 2 : navigator.deviceMemory || 8;
+const spin = (from, factor) => {
+  if (factor <= 1) return;
+  const until = from + (performance.now() - from) * factor;
+  while (performance.now() < until);
+};
 // With ?debug, each frame's work is timed by part, so lag can be traced.
 const prof = { parts: {}, frames: 0, worst: 0, last: 0, long: 0, print: 0, prints: 0 };
 const tick = (name, t0) => {
@@ -158,7 +173,7 @@ const stock = paperStock();
 let seaNote = "";
 const sea = (() => {
   try {
-    const made = createSea($("sea"), stock);
+    const made = noGL ? null : createSea($("sea"), stock);
     if (!made) seaNote = " · no WebGL";
     return made;
   } catch (error) {
@@ -506,6 +521,7 @@ function requestTile(z, tx, ty) {
     detail: tileScale(z) / base,
     box: tile.bounds,
     px: Math.round(TILE * ratio),
+    slow: slowCpu,
   });
   return true;
 }
@@ -648,8 +664,6 @@ let maxInFlight = 3;
 let toPrinter;
 const arrivals = new Map();
 function startPrinter(styles) {
-  const cores = navigator.hardwareConcurrency || 2;
-  const memory = navigator.deviceMemory || 8;
   const count = cores >= 4 && memory >= 4 ? 2 : 1;
   let fellBack = false;
   const local = () => {
@@ -1581,6 +1595,11 @@ let lastKey = "";
 let settledOnce = false;
 function frame(now) {
   requestAnimationFrame(frame);
+  const began = performance.now();
+  frameWork(now);
+  spin(began, slowCpu);
+}
+function frameWork(now) {
   if (debug) {
     if (prof.last) prof.worst = Math.max(prof.worst, now - prof.last);
     prof.last = now;
