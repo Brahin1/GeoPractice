@@ -33,6 +33,9 @@ const slowCpu = Math.max(1, +params.get("cpu") || (lowEnd ? 4 : 1));
 const noGL = lowEnd || params.has("nogl");
 const cores = lowEnd ? 2 : navigator.hardwareConcurrency || 2;
 const memory = lowEnd ? 2 : navigator.deviceMemory || 8;
+// ?off=folds,ships,... hides layers, to find what costs the most to draw.
+for (const id of (params.get("off") || "").split(",").filter(Boolean))
+  document.getElementById(id)?.style.setProperty("display", "none", "important");
 const spin = (from, factor) => {
   if (factor <= 1) return;
   const until = from + (performance.now() - from) * factor;
