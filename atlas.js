@@ -177,8 +177,12 @@ function adaptResolution(now, moving) {
       motionFrames = motionTime = 0;
     }
   } else motionLast = 0;
-  const want = moving && fast ? Math.min(ratio, motionRatio) : ratio;
-  if (Math.abs(want - drawRatio) > 0.01 && (!moving || drawRatio === ratio || now - ratioChanged > 500))
+  // Once softened, the map stays soft until it has been still a moment, so a
+  // run of wheel notches or a pause mid-drag doesn't flicker between sharp
+  // and soft (each switch also costs a fresh sheet to draw on).
+  const resting = !moving && now - lastMotion > 380;
+  const want = fast && (moving || (!resting && drawRatio < ratio)) ? Math.min(ratio, motionRatio) : ratio;
+  if (Math.abs(want - drawRatio) > 0.01 && (resting || drawRatio === ratio || now - ratioChanged > 500))
     setDrawRatio(want, now);
 }
 // The view each overlay was last drawn at, so it can ride along as a picture.
@@ -526,6 +530,9 @@ function requestTiles() {
 // tiles stand in until finer ones arrive, so a gesture never waits.
 const tiles = new Map();
 let tileClock = 0;
+let tileCover = null;
+// How long a freshly printed tile takes to fade in.
+const TILE_FADE = 220;
 let tilesInFlight = 0;
 function tileZ(k) {
   return Math.max(-1, Math.ceil(2 * Math.log2(k / base) - 0.05));
@@ -543,6 +550,7 @@ function markStale(test) {
 function dropTile(tile) {
   tiles.delete(tile.key);
   tile.image?.close?.();
+  tile.prev?.close?.();
 }
 function clearTiles() {
   for (const tile of [...tiles.values()]) dropTile(tile);
@@ -611,9 +619,13 @@ function tileArrived({ key, image, ms }) {
   const tile = tiles.get(key);
   if (!tile) return image?.close?.();
   tile.pending = false;
-  tile.image?.close?.();
+  // A reprint (new detail came in) fades over the old picture, and a first
+  // print over whatever stood in for it.
+  tile.prev?.close?.();
+  tile.prev = tile.ready ? tile.image : null;
   tile.image = image;
   tile.ready = true;
+  tile.shownAt = undefined;
   stats.tiles++;
   requestTiles();
 }
@@ -674,61 +686,106 @@ function drawTiles() {
   }
 
   const snap = (v) => Math.round(v * drawRatio) / drawRatio;
-  const blit = (img, sx, sy, sw, sh, a, b, c, d) => {
-    const dx = snap(transform.x + a * k),
-      dy = snap(transform.y + b * k);
-    const ex = snap(transform.x + c * k),
-      ey = snap(transform.y + d * k);
-    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, ex - dx, ey - dy);
-  };
-  const place = (tile) => {
+  // Draws the part of a tile's picture that falls inside a box of the map.
+  // Tiles at half-octave steps don't nest, so a coarser tile standing in for
+  // a missing one may cover only part of it; drawing just the overlap of
+  // each one, rather than stretching one tile over the whole gap, leaves no
+  // empty strips while the finer tiles print.
+  const part = (tile, img, x0, y0, x1, y1) => {
     const [a, b, c, d] = tile.bounds;
-    blit(tile.image, 0, 0, tile.image.width, tile.image.height, a, b, c, d);
+    const l = Math.max(a, x0),
+      t = Math.max(b, y0),
+      r = Math.min(c, x1),
+      btm = Math.min(d, y1);
+    if (r <= l || btm <= t) return;
+    const ux = img.width / (c - a),
+      uy = img.height / (d - b);
+    const dx = snap(transform.x + l * k),
+      dy = snap(transform.y + t * k);
+    const ex = snap(transform.x + r * k),
+      ey = snap(transform.y + btm * k);
+    if (ex <= dx || ey <= dy) return;
+    ctx.drawImage(img, (l - a) * ux, (t - b) * uy, (r - l) * ux, (btm - t) * uy, dx, dy, ex - dx, ey - dy);
+  };
+  // The tiles of level lz that overlap a box, and whether all are printed.
+  const overlapping = (lz, x0, y0, x1, y1) => {
+    const lsize = TILE / tileScale(lz);
+    const found = [];
+    let whole = true;
+    for (let yy = Math.floor(y0 / lsize); yy * lsize < y1; yy++)
+      for (let xx = Math.floor(x0 / lsize); xx * lsize < x1; xx++) {
+        const t = tiles.get(tileKey(lz, xx, yy));
+        if (t?.ready) found.push(t);
+        else whole = false;
+      }
+    return { found, whole };
+  };
+  // Stand-ins for a box with no tile of its own yet: the finest coarser level
+  // that covers it completely, then any finer coarse pieces over that, then
+  // finer tiles (from zooming out) on top.
+  const standIn = (x0, y0, x1, y1) => {
+    const layers = [];
+    let drawn = false;
+    for (let pz = z - 1; pz >= Math.max(-1, z - 10); pz--) {
+      const { found, whole } = overlapping(pz, x0, y0, x1, y1);
+      if (found.length) layers.push(found);
+      if (whole && found.length) {
+        drawn = true;
+        break;
+      }
+    }
+    for (let i = layers.length - 1; i >= 0; i--)
+      for (const t of layers[i]) {
+        t.used = tileClock;
+        part(t, t.image, x0, y0, x1, y1);
+      }
+    for (const cz of [z + 1, z + 2]) {
+      const { found, whole } = overlapping(cz, x0, y0, x1, y1);
+      for (const t of found) {
+        t.used = tileClock;
+        part(t, t.image, x0, y0, x1, y1);
+      }
+      if (whole && found.length) return 2;
+    }
+    return drawn ? 1 : layers.length ? 1 : 0;
   };
   let missing = false;
+  let fading = false;
+  const now = performance.now();
+  const cover = (tileCover = { z, exact: 0, parent: 0, child: 0, none: 0, size: tiles.size, flight: tilesInFlight });
   for (let ty = y0; ty <= y1; ty++)
     for (let tx = x0; tx <= x1; tx++) {
       const tile = tiles.get(tileKey(z, tx, ty));
+      const [a, b, c, d] = [tx * size, ty * size, (tx + 1) * size, (ty + 1) * size];
       if (tile?.ready) {
         tile.used = tileClock;
-        place(tile);
+        // A tile fades in over what stood in for it (or over its own older
+        // printing), so fresh detail arrives without a pop.
+        const age = now - (tile.shownAt ?? (tile.shownAt = now));
+        if (age < TILE_FADE && !reducedMotion.matches) {
+          if (tile.prev) part(tile, tile.prev, a, b, c, d);
+          else standIn(a, b, c, d);
+          ctx.globalAlpha = Math.max(0.05, age / TILE_FADE);
+          part(tile, tile.image, a, b, c, d);
+          ctx.globalAlpha = 1;
+          fading = true;
+        } else {
+          if (tile.prev) {
+            tile.prev.close?.();
+            tile.prev = null;
+          }
+          part(tile, tile.image, a, b, c, d);
+        }
+        cover.exact++;
         continue;
       }
       missing = true;
-      // Stand-ins: a coarser ancestor first, then finer children.
-      let drawn = false;
-      for (let pz = z - 1; pz >= Math.max(-1, z - 10) && !drawn; pz--) {
-        const psize = TILE / tileScale(pz);
-        const ptx = Math.floor(((tx + 0.5) * size) / psize),
-          pty = Math.floor(((ty + 0.5) * size) / psize);
-        const parent = tiles.get(tileKey(pz, ptx, pty));
-        if (!parent?.ready) continue;
-        parent.used = tileClock;
-        const unit = parent.image.width / psize;
-        blit(
-          parent.image,
-          (tx * size - ptx * psize) * unit,
-          (ty * size - pty * psize) * unit,
-          size * unit,
-          size * unit,
-          tx * size,
-          ty * size,
-          (tx + 1) * size,
-          (ty + 1) * size,
-        );
-        drawn = true;
-      }
-      if (!drawn)
-        for (const cz of [z + 1, z + 2]) {
-          const csize = TILE / tileScale(cz);
-          for (let yy = Math.floor((ty * size) / csize); yy * csize < (ty + 1) * size; yy++)
-            for (let xx = Math.floor((tx * size) / csize); xx * csize < (tx + 1) * size; xx++) {
-              const child = tiles.get(tileKey(cz, xx, yy));
-              if (child?.ready) place(child);
-            }
-        }
+      const got = standIn(a, b, c, d);
+      if (got === 2) cover.child++;
+      else if (got) cover.parent++;
+      else cover.none++;
     }
-  if (missing) requestTiles();
+  if (missing || fading) requestTiles();
   evictTiles();
 }
 
@@ -941,15 +998,24 @@ function ringAlpha(c) {
 }
 const spacing = "letterSpacing" in CanvasRenderingContext2D.prototype;
 const widths = new Map();
+// Widths are measured once per name and typeface at a fixed size and scaled
+// to the size wanted. Lettering grows smoothly as you zoom, so measuring at
+// every size missed the cache on every frame of a zoom: thousands of
+// measurements, the main stall of a pinch.
+const widthMeter = document.createElement("canvas").getContext("2d");
 function measure(font, track, name) {
-  const key = font + track + name;
+  const m = /^(.*?)([\d.]+)px (.*)$/.exec(font);
+  if (!m) return ctx.measureText(name).width;
+  const face = m[1] + m[3];
+  const key = face + "|" + name;
   let w = widths.get(key);
   if (w === undefined) {
-    w = ctx.measureText(name).width;
-    if (widths.size > 6000) widths.clear();
+    widthMeter.font = m[1] + "100px " + m[3];
+    w = widthMeter.measureText(name).width / 100;
+    if (widths.size > 8000) widths.clear();
     widths.set(key, w);
   }
-  return w;
+  return w * Number(m[2]) + (spacing ? track * [...name].length : 0);
 }
 /* ---------- lettering ---------- */
 // Painting the names is the slow part of a frame on a laptop without a
@@ -1137,6 +1203,13 @@ function drawLabels() {
   const regionAlpha = ramp(detail, 2.8, 4);
   let ghost = false;
   anchorBudget = performance.now() + 3;
+  let lapAt = performance.now();
+  const lap = (name) => {
+    if (!prof.slow) return;
+    const t = performance.now();
+    if (t - lapAt > (prof.slow["dl " + name] || 0)) prof.slow["dl " + name] = t - lapAt;
+    lapAt = t;
+  };
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
   function text(name, x, y, size, family, color, halo, alpha, track = 0, align = "center", symbol) {
@@ -1289,6 +1362,7 @@ function drawLabels() {
     else countryLabel(c, span, w, h, false);
   }
 
+  lap("countries");
   // Oceans in wide italic capitals.
   const oceanAlpha = 1 - ramp(detail, 3.5, 6);
   for (const [name, lon, lat, scale] of oceans) {
@@ -1301,6 +1375,7 @@ function drawLabels() {
     return;
   }
 
+  lap("oceans");
   const nameAlpha = ramp(detail, 1.15, 1.5);
   for (const [c, x, y, a] of ringed) {
     if (a < 0.5) continue;
@@ -1316,6 +1391,7 @@ function drawLabels() {
       drawn.add(c.name);
   }
 
+  lap("rings");
   // Cities from loaded chunks, plus the bundled list where no chunk is loaded.
   const list = [];
   const loaded = new Set();
@@ -1327,11 +1403,18 @@ function drawLabels() {
     }
   for (const city of cities) {
     if (city.threshold > detail) continue;
+    if (loaded.size && city.owner === undefined) {
+      // Finding a town's country is slow the first time, so only for towns
+      // on screen; the rest are found a few at a time while the map is idle.
+      const [x, y] = at(city.point);
+      if (x < -10 || y < -10 || x > width + 10 || y > height + 10) continue;
+    }
     // Only the country the town is actually in counts, not any country whose
     // box reaches it (the box around the United States takes in Havana).
     if (loaded.size && loaded.has(ownerOf(city))) continue;
     list.push(city);
   }
+  lap("citylist");
   list.sort((a, b) => b.rank - a.rank);
   const drawCity = (city) => {
     const [x, y] = at(city.point);
@@ -1368,6 +1451,7 @@ function drawLabels() {
   for (; i < list.length && list[i].kind === 2; i++) drawCity(list[i]);
   for (const [c, span, w, h] of small) countryLabel(c, span, w, h, true);
 
+  lap("capitals+small");
   // States and provinces in italic.
   if (regionAlpha > 0) {
     const labels = [];
@@ -1401,6 +1485,7 @@ function drawLabels() {
         regionsDrawn.add(r.name);
     }
   }
+  lap("regions");
   // A town other than a capital waits until its state fills a good part of
   // the screen; the biggest cities come a little sooner.
   const room = Math.min(width, height);
@@ -1419,6 +1504,7 @@ function drawLabels() {
     if (city.kind === 1 ? seatShows(city) : zoomedInto(city)) drawCity(city);
   }
 
+  lap("towns");
   // Named lakes.
   const water = detail >= 5.6 && hydroDetail ? hydroDetail : hydro;
   if (water && detail > 1.6)
@@ -2109,6 +2195,17 @@ function ownerOf(city) {
   }
   return (city.owner = best);
 }
+// Each bundled town's country, found a few milliseconds at a time whenever
+// the page has nothing else to do.
+function warmOwners() {
+  let i = 0;
+  const idle = self.requestIdleCallback || ((fn) => setTimeout(() => fn({ timeRemaining: () => 6 }), 200));
+  const step = (deadline) => {
+    while (i < cities.length && deadline.timeRemaining() > 2) ownerOf(cities[i++]);
+    if (i < cities.length) idle(step, { timeout: 2000 });
+  };
+  idle(step, { timeout: 2000 });
+}
 // How wide a typical state or province is, in map units.
 function medianSpan(regions) {
   const spans = regions.map((r) => Math.sqrt(r.area)).sort((a, b) => a - b);
@@ -2122,29 +2219,23 @@ function countryArrived(r) {
   c.hi = {
     land: r.land ? new Path2D(r.land) : c.shape,
     mesh: r.mesh ? new Path2D(r.mesh) : null,
-    regions: r.regions.map((v) => ({ ...v, shape: new Path2D(v.d) })),
+    // A region's outline is parsed the first time it is needed (hover, a
+    // hit test, a quiz), so a big country's arrival doesn't stall a frame.
+    regions: r.regions.map((v) => {
+      let shape = null;
+      return Object.defineProperty({ ...v }, "shape", {
+        get: () => (shape ||= new Path2D(v.d)),
+        enumerable: true,
+      });
+    }),
     cities: r.cities.map((v) => ({
       ...v,
       rank: v.kind * 1e9 + v.pop,
       threshold: cityThreshold(v),
     })),
   };
-  // Which state or province each town is in, so towns can wait until you
-  // zoom into it.
-  for (const city of c.hi.cities) {
-    const [x, y] = city.point;
-    let best = null;
-    for (const r of c.hi.regions) {
-      const [[l, t], [rr, b]] = r.bounds;
-      if (x < l || x > rr || y < t || y > b) continue;
-      if (hitContext.isPointInPath(r.shape, x, y)) {
-        best = r;
-        break;
-      }
-      if (!best || r.area < best.area) best = r;
-    }
-    city.region = best;
-  }
+  // Which state or province each town is in, worked out by the printer.
+  for (const city of c.hi.cities) city.region = c.hi.regions[city.region] || null;
   c.hi.regionSpan = medianSpan(c.hi.regions);
   outlineDirty = true;
   labelsDirty = true;
@@ -3452,7 +3543,23 @@ async function start() {
     })
     .catch(() => {});
   if (debug) $("debug").hidden = false;
+  warmOwners();
   if (bench) {
+    // Time the pieces of work that can stall a frame, by their slowest run.
+    prof.slow = {};
+    for (const name of ["countryArrived", "drawOutline", "updatePlace", "letterLabels", "drawTiles", "requestDetail", "letterArrived", "fromPrinter", "drawLabels", "tileArrived"]) {
+      const fn = self[name];
+      if (typeof fn !== "function") continue;
+      self[name] = function (...args) {
+        const t0 = performance.now();
+        try {
+          return fn.apply(this, args);
+        } finally {
+          const ms = performance.now() - t0;
+          if (ms > (prof.slow[name] || 0)) prof.slow[name] = ms;
+        }
+      };
+    }
     const script = document.createElement("script");
     script.src = "bench.js";
     document.body.append(script);
