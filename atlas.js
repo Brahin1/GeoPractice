@@ -254,6 +254,20 @@ foldLayer.style.backgroundImage = "url(" + folds.toDataURL("image/png") + ")";
 foldLayer.style.width = MAP[0] + 2 * SHEET_PAD + "px";
 foldLayer.style.height = MAP[1] + 2 * SHEET_PAD + "px";
 
+/* ---------- memory ---------- */
+// Where the reader was is kept between visits: the page, the map's view and
+// the country open on it, and how the flags were arranged and scrolled.
+const PLACE_KEY = "atlas-place";
+const place = { page: "home", map: null, flags: {} };
+try {
+  Object.assign(place, JSON.parse(localStorage.getItem(PLACE_KEY) || "{}"));
+} catch {}
+function savePlace() {
+  try {
+    localStorage.setItem(PLACE_KEY, JSON.stringify(place));
+  } catch {}
+}
+
 /* ---------- camera ---------- */
 const samples = [];
 let inertia = null;
@@ -2520,7 +2534,17 @@ const ASK_NAMES = {
   flagname: "Name the flag",
 };
 const flagSrc = (item) => "assets/flags/" + item.country.profile.flag + ".svg";
+// Islands that the source files under the open sea, placed as the UN's
+// regions place them.
+const SEA_PLACES = {
+  "South Georgia and the South Sandwich Islands": ["South America", "South America"],
+  "British Indian Ocean Territory": ["Africa", "Eastern Africa"],
+  "French Southern and Antarctic Lands": ["Africa", "Eastern Africa"],
+  "Heard Island and McDonald Islands": ["Oceania", "Australia and New Zealand"],
+  "Australian Indian Ocean Territories": ["Oceania", "Australia and New Zealand"],
+};
 function quizContinent(c) {
+  if (SEA_PLACES[c.name]) return SEA_PLACES[c.name][0];
   const k = c.profile.continent || "";
   if (!k.startsWith("Seven seas")) return k;
   return /Africa/.test(c.profile.region) ? "Africa" : "Asia";
@@ -3627,7 +3651,12 @@ async function start() {
   setupQuality();
   $("practice").onclick = () =>
     quiz.on || !$("quizSetup").hidden || !$("quizDone").hidden ? explore() : practice();
-  $("explore").onclick = explore;
+  // The map opens where it was left; ◎ goes back to the whole world.
+  $("explore").onclick = () => {
+    enterMap();
+    clearPin();
+    stopQuiz();
+  };
   $("home").onclick = goHome;
   $("homePractice").onclick = practice;
   $("reset").onclick = reset;
@@ -3714,6 +3743,8 @@ async function start() {
   };
   resize();
   new ResizeObserver(resize).observe(canvas);
+  // Only once the sheet has a size can the last view be laid back on it.
+  restorePlace();
   requestAnimationFrame(frame);
   loadRelief()
     .then((image) => {
@@ -3765,10 +3796,59 @@ function enterMap() {
   });
   document.body.classList.remove("on-home");
   mapActive = true;
-  worldView(false);
+  setPage("map");
+  if (!mapView()) worldView(false);
   descend();
   canvas.focus({ preventScroll: true });
 }
+function setPage(page) {
+  if (place.page === page) return;
+  place.page = page;
+  savePlace();
+}
+// The map's view, and the country open on it, kept for the next visit.
+function saveMap() {
+  if (!mapActive || !width || quiz.on) return;
+  const [lon, lat] = projection.invert(transform.invert([width / 2, height / 2]));
+  place.map = {
+    lon: +lon.toFixed(3),
+    lat: +lat.toFixed(3),
+    level: +(transform.k / base).toFixed(3),
+    open: selected?.profile && !$("profile").hidden ? selected.name : null,
+  };
+  savePlace();
+}
+// Back to the remembered view, if there is one.
+function mapView() {
+  const m = place.map;
+  if (!m || !(m.level > 0) || !isFinite(m.lon) || !isFinite(m.lat)) return false;
+  camera(m.lon, m.lat, base * Math.min(60, Math.max(0.5, m.level)), false);
+  const c = m.open && countries.find((d) => d.name === m.open);
+  if (c) focus(c, false);
+  return true;
+}
+// A reload opens the page that was open, without the walk in from the cover.
+function restorePlace() {
+  if (bench) return;
+  if (location.hash === "#flags" || place.page === "flags") return openFlags();
+  if (place.page !== "map") return;
+  const landing = $("landing");
+  landing.hidden = landing.inert = true;
+  $("mapPage").inert = false;
+  document.body.classList.remove("on-home");
+  mapActive = true;
+  if (!mapView()) worldView(false);
+  canvas.focus({ preventScroll: true });
+}
+addEventListener("pagehide", () => {
+  saveMap();
+  if (onFlags()) saveFlags();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "hidden") return;
+  saveMap();
+  if (onFlags()) saveFlags();
+});
 // The camera falls from above the desk, through cloud, onto the sheet.
 function descend() {
   const stage = $("stage");
@@ -3801,6 +3881,12 @@ function descend() {
     );
 }
 function goHome() {
+  saveMap();
+  setPage("home");
+  if (flagReturn) {
+    flagReturn = null;
+    updateFlagsPill();
+  }
   stopQuiz();
   closeQuality();
   pinned = preview = null;
@@ -3857,6 +3943,7 @@ function showProfile(item) {
   $("countryName").textContent = item.name;
   $("regionName").textContent = d.region;
   $("flag").hidden = !d.flag;
+  $("profileFlag").hidden = onFlags() || !d.flag;
   if (d.flag) {
     $("flag").src = "assets/flags/" + d.flag + ".svg";
     $("flag").alt = "Flag of " + item.name;
@@ -3977,8 +4064,17 @@ try {
   Object.assign(fq.opts, JSON.parse(localStorage.getItem(FLAG_KEY) || "{}"));
 } catch {}
 let flagCards = null,
-  flagPart = "all",
-  flagFrom = null;
+  flagHeads = [],
+  flagFrom = null,
+  // The country whose "On the map" button was pressed, to come back to.
+  flagReturn = null,
+  flagSaveTimer = 0;
+const FLAG_ORDERS = ["az", "continent", "region", "letter"];
+const fs = Object.assign({ order: "az", part: "all", query: "" }, place.flags);
+if (!FLAG_ORDERS.includes(fs.order)) fs.order = "az";
+if (fs.part !== "all" && !FLAG_PARTS.includes(fs.part)) fs.part = "all";
+if (typeof fs.query !== "string") fs.query = "";
+place.flags = fs;
 const onFlags = () => !$("flagsPage").hidden;
 const flagOf = (c) => "assets/flags/" + c.profile.flag + ".svg";
 // The flags shown, in order: countries first by name, and places that are not
@@ -3986,7 +4082,6 @@ const flagOf = (c) => "assets/flags/" + c.profile.flag + ".svg";
 function buildFlagGrid() {
   if (flagCards) return;
   flagCards = new Map();
-  const grid = $("flagGrid");
   const list = countries
     .filter((c) => c.profile?.flag && c.name !== "Antarctica")
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -4024,25 +4119,140 @@ function buildFlagGrid() {
     li.append(pick, go);
     li.dataset.part = quizContinent(c);
     li.dataset.name = fold(c.name + " " + (ALSO_CALLED[c.name] || []).join(" "));
-    grid.append(li);
+    li.dataset.country = c.name;
     flagCards.set(c, li);
   }
+  arrangeFlags();
   $("flagsCount").textContent = list.filter((c) => !NOT_COUNTRIES.has(c.name)).length + " countries";
+}
+// The ways the flags can be laid out. Each gives a flag its group, and a rank
+// that puts the groups in order; within a group the flags stay A to Z.
+const partRank = (c) => {
+  const i = FLAG_PARTS.indexOf(quizContinent(c));
+  return i < 0 ? FLAG_PARTS.length : i;
+};
+const regionOf = (c) => SEA_PLACES[c.name]?.[1] || c.profile.region;
+const FLAG_GROUPS = {
+  continent: (c) => [partRank(c), quizContinent(c) || "Elsewhere"],
+  region: (c) => [partRank(c), regionOf(c), quizContinent(c)],
+  letter: (c) => [0, fold(c.name).charAt(0).toUpperCase()],
+};
+function arrangeFlags() {
+  const grid = $("flagGrid");
+  for (const h of flagHeads) h.remove();
+  flagHeads = [];
+  const group = FLAG_GROUPS[fs.order];
+  if (!group) {
+    grid.append(...flagCards.values());
+    return;
+  }
+  // The sort is stable, so each group keeps the cards' A to Z order.
+  const rows = [...flagCards.keys()]
+    .map((c) => [group(c), c])
+    .sort((a, b) => a[0][0] - b[0][0] || a[0][1].localeCompare(b[0][1]));
+  let head = null,
+    lastAbove = null;
+  for (const [[, label, above], c] of rows) {
+    if (head?.dataset.group !== label) {
+      head = document.createElement("li");
+      head.className = "flag-head";
+      head.dataset.group = label;
+      const h = document.createElement("h2");
+      if (above && above !== lastAbove) {
+        const k = document.createElement("small");
+        k.textContent = above;
+        h.append(k);
+        lastAbove = above;
+      }
+      h.append(label, document.createElement("span"));
+      head.append(h);
+      head.cards = [];
+      grid.append(head);
+      flagHeads.push(head);
+    }
+    head.cards.push(flagCards.get(c));
+    grid.append(flagCards.get(c));
+  }
 }
 // The search box and the part of the world narrow the grid.
 function filterFlags() {
   if (fq.on) return;
   const q = fold($("flagsQuery").value);
+  fs.query = $("flagsQuery").value;
   let shown = 0;
   for (const li of flagCards.values()) {
-    const show = (flagPart === "all" || li.dataset.part === flagPart) && (!q || li.dataset.name.includes(q));
+    const show = (fs.part === "all" || li.dataset.part === fs.part) && (!q || li.dataset.name.includes(q));
     li.hidden = !show;
     if (show) shown++;
   }
+  for (const head of flagHeads) {
+    const n = head.cards.filter((li) => !li.hidden).length;
+    head.hidden = !n;
+    head.querySelector("h2 > span").textContent = n;
+  }
   $("flagsEmpty").hidden = shown > 0;
+  queueFlagSave();
 }
-function openFlags() {
+// The flag nearest the top of the page, and how far down it sits, so the
+// page can be put back exactly as it was.
+function topFlag() {
+  const top = document.querySelector(".flagbar").getBoundingClientRect().bottom;
+  for (const li of flagCards.values()) {
+    if (li.hidden) continue;
+    const r = li.getBoundingClientRect();
+    if (r.bottom > top + 4) return [li, r.top];
+  }
+  return [null, 0];
+}
+function saveFlags() {
+  clearTimeout(flagSaveTimer);
+  if (!flagCards || fq.on || $("flagsPage").hidden) return;
+  const [li, y] = topFlag();
+  fs.top = li?.dataset.country || null;
+  fs.y = Math.round(y);
+  fs.scroll = Math.round($("flagsPage").scrollTop);
+  savePlace();
+}
+function queueFlagSave() {
+  clearTimeout(flagSaveTimer);
+  flagSaveTimer = setTimeout(saveFlags, 300);
+}
+// Put the page back where it was: the same flag at the same height.
+function restoreFlagScroll() {
+  const page = $("flagsPage");
+  page.scrollTop = fs.scroll || 0;
+  const card = [...flagCards].find(([c, li]) => c.name === fs.top && !li.hidden)?.[1];
+  if (!card) return;
+  // Cards off screen are only estimated until drawn, so line up twice.
+  const align = () => (page.scrollTop += card.getBoundingClientRect().top - fs.y);
+  align();
+  requestAnimationFrame(align);
+}
+function cardOf(c) {
+  return flagCards.get(c);
+}
+// A flag picked out for a moment, as when coming back to it from the map.
+function markFlag(li) {
+  li.classList.remove("found");
+  void li.offsetWidth;
+  li.classList.add("found");
+  li.querySelector(".flag-pick").focus({ preventScroll: true });
+}
+// On the map, the way to the flags says so when the map was opened from them.
+function updateFlagsPill() {
+  const b = $("mapFlags");
+  b.textContent = flagReturn ? "← Back to flags" : "⚑ Flags";
+  b.setAttribute("aria-label", flagReturn ? "Back to the flags, where you were" : "Flags");
+}
+function setFlagPart(value) {
+  fs.part = value;
+  for (const o of $("flagsParts").children) o.setAttribute("aria-pressed", String(o.dataset.part === value));
+}
+// Opens the flags as they were left. Given a country, the page goes to its
+// flag instead, unless that is the flag the map was opened from.
+function openFlags(c) {
   if (!countries) return;
+  saveMap();
   buildFlagGrid();
   stopQuiz();
   closeQuality();
@@ -4059,10 +4269,33 @@ function openFlags() {
   page.hidden = false;
   page.append($("profile"));
   $("profileMap").hidden = false;
+  $("profileFlag").hidden = true;
+  setPage("flags");
+  $("flagsQuery").value = fs.query;
+  $("flagsOrder").value = fs.order;
+  setFlagPart(fs.part);
   filterFlags();
-  if (matchMedia("(pointer: fine)").matches) $("flagsQuery").focus({ preventScroll: true });
+  const back = flagReturn;
+  flagReturn = null;
+  updateFlagsPill();
+  const goTo = c && c !== back ? cardOf(c) : null;
+  if (goTo) {
+    // Bring its flag into view, clearing a filter that hides it.
+    if (goTo.hidden) {
+      $("flagsQuery").value = "";
+      setFlagPart("all");
+      filterFlags();
+    }
+    goTo.scrollIntoView({ block: "center" });
+    markFlag(goTo);
+    return;
+  }
+  restoreFlagScroll();
+  if (cardOf(back) && !cardOf(back).hidden) markFlag(cardOf(back));
+  else if (matchMedia("(pointer: fine)").matches) $("flagsQuery").focus({ preventScroll: true });
 }
 function leaveFlags() {
+  saveFlags();
   stopFlagQuiz();
   const profile = $("profile");
   profile.hidden = true;
@@ -4070,6 +4303,7 @@ function leaveFlags() {
   expandProfile(false, false);
   selected = null;
   $("profileMap").hidden = true;
+  $("profileFlag").hidden = false;
   $("mapPage").append(profile);
   $("flagsPage").hidden = true;
   document.body.classList.remove("on-flags");
@@ -4077,13 +4311,16 @@ function leaveFlags() {
 // From the flags back onto the map, flying to a country if one is given.
 function showOnMap(c) {
   leaveFlags();
+  flagReturn = c || true;
+  updateFlagsPill();
+  setPage("map");
   $("mapPage").inert = false;
   mapActive = true;
   needsDraw = labelsDirty = outlineDirty = true;
   if (c) {
     worldView(false);
     focus(c, true);
-  } else reset();
+  } else if (!mapView()) reset();
   canvas.focus({ preventScroll: true });
 }
 function flagPicked(c, li) {
@@ -4156,6 +4393,7 @@ function startFlagQuiz(only) {
   // the place of a flag gives nothing away.
   $("flagsQuery").value = "";
   const grid = $("flagGrid");
+  for (const h of flagHeads) h.hidden = true;
   for (const li of flagCards.values()) {
     li.hidden = true;
     li.classList.remove("right", "wrong", "done", "reveal");
@@ -4317,12 +4555,11 @@ function stopFlagQuiz() {
   $("flagsPractice").setAttribute("aria-pressed", "false");
   $("flagBar").hidden = $("flagSetup").hidden = $("flagDone").hidden = true;
   if (!flagCards) return;
-  const grid = $("flagGrid");
   for (const [c, li] of flagCards) {
     li.classList.remove("right", "wrong", "done", "reveal");
     li.firstChild.setAttribute("aria-label", c.name + ", country details");
-    grid.append(li);
   }
+  arrangeFlags();
   filterFlags();
 }
 function setupFlags() {
@@ -4331,11 +4568,12 @@ function setupFlags() {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = label;
-    b.setAttribute("aria-pressed", String(value === flagPart));
+    b.dataset.part = value;
+    b.setAttribute("aria-pressed", String(value === fs.part));
     b.onclick = () => {
-      flagPart = value;
-      for (const o of parts.children) o.setAttribute("aria-pressed", String(o === b));
+      setFlagPart(value);
       filterFlags();
+      $("flagsPage").scrollTop = 0;
     };
     parts.append(b);
   }
@@ -4357,9 +4595,17 @@ function setupFlags() {
     goHome();
   };
   $("flagsMap").onclick = () => showOnMap(null);
-  $("homeFlags").onclick = openFlags;
-  $("mapFlags").onclick = openFlags;
+  $("flagsOrder").onchange = () => {
+    fs.order = $("flagsOrder").value;
+    arrangeFlags();
+    filterFlags();
+    $("flagsPage").scrollTop = 0;
+  };
+  $("flagsPage").addEventListener("scroll", queueFlagSave, { passive: true });
+  $("homeFlags").onclick = () => openFlags();
+  $("mapFlags").onclick = () => openFlags();
   $("profileMap").onclick = () => selected && showOnMap(selected);
+  $("profileFlag").onclick = () => selected?.profile?.flag && openFlags(selected);
   $("flagsPractice").onclick = () =>
     fq.on || !$("flagSetup").hidden || !$("flagDone").hidden ? stopFlagQuiz() : showFlagSetup();
   $("flagSetup").addEventListener("change", updateFlagCount);
@@ -4387,5 +4633,4 @@ function setupFlags() {
   const bar = document.querySelector(".flagbar");
   new ResizeObserver(() => $("flagsPage").style.setProperty("--flagbar", bar.offsetHeight + "px")).observe(bar);
   $("homeFlags").disabled = false;
-  if (location.hash === "#flags") openFlags();
 }

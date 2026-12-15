@@ -587,7 +587,8 @@ a {
   letter-spacing: 0.4px;
   font-variant: small-caps;
 }
-#profileMap {
+#profileMap,
+#profileFlag {
   width: 100%;
   background: transparent;
   border: 0;
@@ -599,6 +600,7 @@ a {
   font-variant: small-caps;
 }
 #profileMap:hover,
+#profileFlag:hover,
 #expand:hover,
 #closeProfile:hover {
   color: #8e3720;
@@ -1651,7 +1653,8 @@ body:has(#mapPage > .creases) {
   letter-spacing: 1.5px;
 }
 #flagsQuery {
-  flex: 0 1 220px;
+  flex: 1 1 150px;
+  max-width: 240px;
   min-width: 140px;
   border: 1px solid #9aa795;
   background: #fffdf6;
@@ -1687,9 +1690,63 @@ body:has(#mapPage > .creases) {
   background: var(--ink);
   color: #faf7ee;
 }
+.flags-order {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: #52655b;
+}
+#flagsOrder {
+  border: 1px solid #9aa795;
+  background: #fffdf6;
+  border-radius: 1px;
+  padding: 6px 8px;
+  font: inherit;
+  color: var(--ink);
+}
 .flag-quiz #flagsQuery,
-.flag-quiz #flagsParts {
+.flag-quiz #flagsParts,
+.flag-quiz .flags-order {
   display: none;
+}
+/* A heading across the grid for each continent, region or letter. */
+.flag-head {
+  grid-column: 1 / -1;
+  margin-top: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.flag-head:first-child {
+  margin-top: 0;
+}
+.flag-head h2 {
+  margin: 0;
+  padding-bottom: 4px;
+  font: 400 22px/1.2 Georgia, serif;
+  letter-spacing: -0.3px;
+}
+.flag-head small {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: #6f7c72;
+}
+.flag-head span {
+  margin-left: 8px;
+  font-size: 14px;
+  color: #6f7c72;
+}
+/* The flag come back to from the map glows for a moment. */
+.flag-card.found {
+  animation: flag-found 1.6s ease-out;
+}
+@keyframes flag-found {
+  0%,
+  35% {
+    border-color: #7d1f14;
+    box-shadow: 0 0 0 3px #7d1f1466;
+  }
 }
 #flagGrid {
   list-style: none;
@@ -1959,6 +2016,7 @@ body:has(#mapPage > .creases) {
   }
   #flagsQuery {
     flex: 1 1 100%;
+    max-width: none;
     order: 3;
   }
   #flagsParts {
