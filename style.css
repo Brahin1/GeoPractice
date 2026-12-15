@@ -1406,6 +1406,95 @@ body:has(#mapPage > .creases) {
   background: var(--grain) #7d1f14;
   color: #fff6e4;
 }
+/* Flags as clues and as choices, framed like a plate in an old atlas. */
+#quizFlag,
+#quizChoices img,
+#quizMissed img {
+  display: block;
+  object-fit: cover;
+  border: 1px solid #5c4630;
+  box-shadow:
+    0 1px 0 #fff8e6,
+    0 2px 5px #2a1a0c40;
+  background: #efe3c6;
+}
+#quizFlag {
+  width: 96px;
+  height: 72px;
+  margin: 2px auto 6px;
+}
+#quizFlag[hidden],
+#quizChoices[hidden] {
+  display: none;
+}
+#quizChoices {
+  display: grid;
+  gap: 6px;
+  margin: 6px auto 4px;
+}
+#quizChoices.names {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 420px;
+}
+#quizChoices.flags {
+  grid-template-columns: repeat(4, auto);
+  justify-content: center;
+  gap: 10px;
+}
+#quizChoices button {
+  border: 1px solid #9b805b;
+  background: #fbf4e2a0;
+  border-radius: 14px;
+  padding: 5px 10px;
+  font: 15px Fell, Georgia, serif;
+  color: var(--ink);
+  cursor: pointer;
+}
+#quizChoices.flags button {
+  padding: 4px;
+  border-radius: 4px;
+}
+#quizChoices img {
+  width: 84px;
+  height: 63px;
+}
+#quizChoices button:hover:not(:disabled) {
+  background: #e2cfa6;
+}
+#quizChoices button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+#quizChoices button.right {
+  opacity: 1;
+  background: #d9e6c4;
+  border-color: #2f5a24;
+  box-shadow: 0 0 0 2px #2f5a2480;
+}
+#quizChoices button.wrong {
+  opacity: 1;
+  background: #f1d2c4;
+  border-color: #8f2414;
+}
+#quizMissed button {
+  display: inline-flex;
+  align-items: center;
+}
+#quizMissed img {
+  width: 24px;
+  height: 18px;
+  box-shadow: none;
+}
+#quizFlagNote {
+  width: 100%;
+  margin: 2px 0 0;
+  font: italic 13px Fell, Georgia, serif;
+  color: #6b5338;
+}
+#quizSetup input:disabled + span {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .quiz-stats {
   display: flex;
   justify-content: center;
@@ -1464,6 +1553,17 @@ body:has(#mapPage > .creases) {
   }
   #quizPrompt {
     font-size: 18px;
+  }
+  #quizFlag {
+    width: 76px;
+    height: 57px;
+  }
+  #quizChoices.flags {
+    grid-template-columns: repeat(2, auto);
+  }
+  #quizChoices img {
+    width: 72px;
+    height: 54px;
   }
   .quiz-stats {
     gap: 10px;

@@ -93,6 +93,10 @@
           <legend>Question</legend>
           <label><input type="radio" name="qask" value="find" /><span>Find it on the map</span></label>
           <label><input type="radio" name="qask" value="name" /><span>Type its name</span></label>
+          <label class="flag-ask"><input type="radio" name="qask" value="flagfind" /><span>Flag: find its country <small>on the map</small></span></label>
+          <label class="flag-ask"><input type="radio" name="qask" value="flagpick" /><span>Flag: pick it <small>from four</small></span></label>
+          <label class="flag-ask"><input type="radio" name="qask" value="flagname" /><span>Flag: name it <small>from four</small></span></label>
+          <p id="quizFlagNote" hidden>Flag questions are for countries, so pick a continent or the whole world.</p>
         </fieldset>
         <fieldset>
           <legend>Round</legend>
@@ -118,8 +122,10 @@
         </div>
       </form>
       <section id="quizBar" hidden aria-label="Practice">
+        <img id="quizFlag" hidden alt="" width="96" height="72" decoding="async" />
         <p id="quizPrompt" aria-live="polite"></p>
         <p id="quizNote" aria-live="polite"></p>
+        <div id="quizChoices" hidden></div>
         <form id="quizAnswer" hidden autocomplete="off">
           <input
             id="quizInput"
