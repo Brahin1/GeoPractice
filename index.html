@@ -55,7 +55,7 @@
           ><button aria-label="Search">⌕</button>
         </form>
         <ul id="results" role="listbox" aria-label="Places" hidden></ul>
-        <button id="mapFlags" class="pill">Flags</button>
+        <button id="mapFlags" class="pill">⚑ Flags</button>
         <button id="practice" class="pill">Practice</button>
       </header>
       <div id="location">
@@ -194,6 +194,7 @@
               Country details ↓
             </button>
             <button id="profileMap" type="button" hidden>Show on map →</button>
+            <button id="profileFlag" type="button">See it among the flags ⚑</button>
           </div>
         </div>
       </aside>
@@ -256,6 +257,14 @@
           enterkeyhint="search"
         />
         <div id="flagsParts" role="group" aria-label="Part of the world"></div>
+        <label class="flags-order">Arrange
+          <select id="flagsOrder">
+            <option value="az">A to Z</option>
+            <option value="continent">By continent</option>
+            <option value="region">By region</option>
+            <option value="letter">By first letter</option>
+          </select>
+        </label>
         <div class="flagbar-end">
           <button id="flagsMap" class="pill">Map</button>
           <button id="flagsPractice" class="pill">Practice</button>
