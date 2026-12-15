@@ -55,6 +55,7 @@
           ><button aria-label="Search">⌕</button>
         </form>
         <ul id="results" role="listbox" aria-label="Places" hidden></ul>
+        <button id="mapFlags" class="pill">Flags</button>
         <button id="practice" class="pill">Practice</button>
       </header>
       <div id="location">
@@ -188,9 +189,12 @@
             <dl id="details"></dl>
             <p id="sources"></p>
           </div>
-          <button id="expand" aria-expanded="false" aria-controls="more">
-            Country details ↓
-          </button>
+          <div class="profile-actions">
+            <button id="expand" aria-expanded="false" aria-controls="more">
+              Country details ↓
+            </button>
+            <button id="profileMap" type="button" hidden>Show on map →</button>
+          </div>
         </div>
       </aside>
     </main>
@@ -211,7 +215,9 @@
                 <button id="explore" class="primary" disabled>
                   Go to map <span>→</span></button
                 ><button id="homePractice" disabled>
-                  Practice <span>↗</span>
+                  Practice <span>↗</span></button
+                ><button id="homeFlags" disabled>
+                  Flags <span>⚑</span>
                 </button>
               </div>
             </div>
@@ -234,6 +240,89 @@
         <div id="loadBar" aria-hidden="true"></div>
         <output id="loadStatus" aria-live="polite">Preparing atlas…</output>
       </div>
+    </section>
+    <section id="flagsPage" hidden aria-labelledby="flagsTitle">
+      <header class="flagbar">
+        <button id="flagsHome" class="brand"><img src="compass.svg" alt="" /> Home</button>
+        <h1 id="flagsTitle">Flags <small id="flagsCount"></small></h1>
+        <input
+          id="flagsQuery"
+          type="search"
+          placeholder="Find a flag…"
+          aria-label="Find a flag"
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
+          enterkeyhint="search"
+        />
+        <div id="flagsParts" role="group" aria-label="Part of the world"></div>
+        <div class="flagbar-end">
+          <button id="flagsMap" class="pill">Map</button>
+          <button id="flagsPractice" class="pill">Practice</button>
+        </div>
+      </header>
+      <section id="flagBar" hidden aria-label="Flag practice">
+        <p id="flagPrompt" aria-live="polite"></p>
+        <p id="flagNote" aria-live="polite"></p>
+        <div class="quiz-stats">
+          <span>Right <b id="flagRight">0</b></span>
+          <span>Wrong <b id="flagWrong">0</b></span>
+          <span>Left <b id="flagLeft">0</b></span>
+          <span id="flagClock" hidden></span>
+        </div>
+        <div class="quiz-track"><i id="flagFill"></i></div>
+        <div class="quiz-tools">
+          <button type="button" id="flagSkip">Show me</button>
+          <button type="button" id="flagRestart">Restart</button>
+          <button type="button" id="flagOptions">Options</button>
+          <button type="button" id="flagEnd">End</button>
+        </div>
+      </section>
+      <ul id="flagGrid" aria-label="Flags"></ul>
+      <p id="flagsEmpty" hidden>No flag matches that name.</p>
+      <form id="flagSetup" class="card" hidden aria-labelledby="flagSetupTitle">
+        <h2 id="flagSetupTitle">Flag practice</h2>
+        <p class="setup-lead">A country is named, and you find its flag among all the flags of the part of the world you choose.</p>
+        <fieldset id="flagSets">
+          <legend>Flags</legend>
+        </fieldset>
+        <fieldset>
+          <legend>Round</legend>
+          <label><input type="radio" name="fround" value="learn" /><span>Learn <small>misses come back</small></span></label>
+          <label><input type="radio" name="fround" value="test" /><span>Test <small>one try each</small></span></label>
+        </fieldset>
+        <fieldset>
+          <legend>How many</legend>
+          <label><input type="radio" name="fcount" value="all" /><span id="flagAll">All</span></label>
+          <label><input type="radio" name="fcount" value="10" /><span>10</span></label>
+          <label><input type="radio" name="fcount" value="20" /><span>20</span></label>
+        </fieldset>
+        <fieldset>
+          <legend>Timer</legend>
+          <label><input type="radio" name="ftimer" value="off" /><span>Off</span></label>
+          <label><input type="radio" name="ftimer" value="up" /><span>Stopwatch</span></label>
+          <label><input type="radio" name="ftimer" value="120" /><span>2 min</span></label>
+          <label><input type="radio" name="ftimer" value="300" /><span>5 min</span></label>
+        </fieldset>
+        <div class="card-actions">
+          <button type="button" id="flagCancel">Cancel</button>
+          <button id="flagStart" class="pill">Start</button>
+        </div>
+      </form>
+      <section id="flagDone" class="card" hidden aria-labelledby="flagScore">
+        <h2 id="flagScore"></h2>
+        <p id="flagSummary"></p>
+        <div id="flagMissedBox">
+          <h3>To work on</h3>
+          <ul id="flagMissed"></ul>
+        </div>
+        <div class="card-actions">
+          <button type="button" id="flagLeave">Back to the flags</button>
+          <button type="button" id="flagChange">Options</button>
+          <button type="button" id="flagAgain">Play again</button>
+          <button type="button" id="flagRetry" class="pill">Practise misses</button>
+        </div>
+      </section>
     </section>
     <script src="assets/d3.js"></script>
     <script src="assets/topojson.js"></script>

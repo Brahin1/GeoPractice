@@ -587,6 +587,18 @@ a {
   letter-spacing: 0.4px;
   font-variant: small-caps;
 }
+#profileMap {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid #926738;
+  margin-top: 6px;
+  padding: 8px 0 2px;
+  font: 600 14px Fell, Georgia, serif;
+  letter-spacing: 0.4px;
+  font-variant: small-caps;
+}
+#profileMap:hover,
 #expand:hover,
 #closeProfile:hover {
   color: #8e3720;
@@ -1584,4 +1596,395 @@ body:has(#mapPage > .creases) {
   font: italic 13px Fell, Georgia, serif;
   letter-spacing: 0;
   text-transform: none;
+}
+
+/* ---------- flags page ---------- */
+/* A plain sheet of flags: no map behind it, nothing moving, and the flags
+   load as they scroll into view, so it stays light on a slow laptop. */
+#flagsPage {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--paper);
+  color: var(--ink);
+  animation: flags-in 0.3s ease-out;
+}
+@keyframes flags-in {
+  from {
+    opacity: 0;
+  }
+}
+.on-flags #mapPage,
+.on-flags #landing {
+  visibility: hidden;
+}
+.flagbar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: max(10px, env(safe-area-inset-top)) clamp(12px, 3vw, 32px) 10px;
+  background: #f4f2e9f2;
+  border-bottom: 1px solid var(--line);
+}
+.flagbar .brand {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 19px;
+}
+.flagbar .brand img {
+  width: 28px;
+  height: 28px;
+}
+#flagsTitle {
+  font: 400 28px/1 Georgia, serif;
+  letter-spacing: -0.8px;
+}
+#flagsTitle small {
+  margin-left: 6px;
+  letter-spacing: 1.5px;
+}
+#flagsQuery {
+  flex: 0 1 220px;
+  min-width: 140px;
+  border: 1px solid #9aa795;
+  background: #fffdf6;
+  border-radius: 1px;
+  padding: 8px 10px;
+}
+#flagsParts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#flagsParts button {
+  border: 1px solid var(--line);
+  background: #e9e9de;
+  border-radius: 14px;
+  padding: 4px 11px;
+  font-size: 14px;
+}
+#flagsParts button[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #faf7ee;
+}
+.flagbar-end {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.flagbar .pill {
+  padding: 8px 14px;
+}
+.flagbar .pill[aria-pressed="true"] {
+  background: var(--ink);
+  color: #faf7ee;
+}
+.flag-quiz #flagsQuery,
+.flag-quiz #flagsParts {
+  display: none;
+}
+#flagGrid {
+  list-style: none;
+  margin: 0;
+  padding: 18px clamp(12px, 3vw, 32px) 40px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 14px;
+}
+.flag-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  background: #fbfaf4;
+  /* Cards off screen are skipped until they scroll into view. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 190px;
+}
+.flag-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  border: 0;
+  background: none;
+  padding: 10px 10px 4px;
+  text-align: left;
+}
+.flag-pick img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border: 1px solid #00000026;
+  background: #ecebe1;
+}
+.flag-name {
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.25;
+}
+.flag-pick small {
+  font-size: 9px;
+  color: #6f7c72;
+}
+.flag-go {
+  margin: 0 10px 10px;
+  align-self: flex-start;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font-size: 13px;
+  color: var(--rust);
+}
+.flag-go:hover {
+  text-decoration: underline;
+}
+.flag-card:hover {
+  border-color: #9aa795;
+}
+#flagsEmpty {
+  padding: 0 clamp(12px, 3vw, 32px);
+  font-style: italic;
+  color: #52655b;
+}
+/* While practising, the names and map links stay out of sight; a flag shows
+   its name once it has been answered, or for a moment after a wrong pick. */
+.flag-quiz #flagGrid {
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 10px;
+}
+.flag-quiz .flag-go,
+.flag-quiz .flag-pick small {
+  display: none;
+}
+.flag-quiz .flag-name {
+  visibility: hidden;
+  font-size: 13px;
+}
+.flag-quiz .flag-pick {
+  padding: 8px 8px 6px;
+}
+.flag-quiz .done .flag-name,
+.flag-quiz .wrong .flag-name,
+.flag-quiz .reveal .flag-name {
+  visibility: visible;
+}
+.flag-quiz .flag-card.done {
+  opacity: 0.45;
+}
+.flag-quiz .flag-card.done .flag-pick {
+  cursor: default;
+}
+.flag-card.right {
+  opacity: 1 !important;
+  border-color: #2f5a24;
+  background: #dfe9cf;
+  box-shadow: 0 0 0 2px #2f5a2480;
+}
+.flag-card.wrong {
+  border-color: #8f2414;
+  background: #f3d9cd;
+}
+.flag-card.reveal {
+  opacity: 1 !important;
+  border-color: #7d1f14;
+  background: #f6e7c8;
+  box-shadow: 0 0 0 3px #7d1f1499;
+}
+#flagBar {
+  position: sticky;
+  top: var(--flagbar, 58px);
+  z-index: 3;
+  margin: 12px auto 0;
+  width: min(560px, calc(100% - 24px));
+  padding: 10px 14px 9px;
+  text-align: center;
+  border: 3px double #5c4630;
+  background: linear-gradient(#f6ecd4, #ecdcb8);
+  box-shadow: 0 8px 22px #1d120a40;
+  font-family: Fell, Georgia, serif;
+}
+#flagPrompt {
+  margin: 0;
+  font-size: 21px;
+  line-height: 1.2;
+}
+#flagPrompt b {
+  font-family: FellSC, Georgia, serif;
+  font-weight: normal;
+  letter-spacing: 0.6px;
+  color: #7d1f14;
+}
+#flagNote {
+  margin: 2px 0 0;
+  min-height: 1.3em;
+  font-size: 15px;
+  font-style: italic;
+  color: #5e4a33;
+}
+#flagNote.good {
+  color: #2f5a24;
+}
+#flagNote.bad {
+  color: #8f2414;
+}
+#flagClock {
+  font-variant-numeric: tabular-nums;
+  font-weight: bold;
+}
+#flagClock.late {
+  color: #8f2414;
+}
+#flagSetup,
+#flagDone {
+  display: block;
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(520px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 16px 18px 14px;
+}
+.setup-lead,
+#flagSummary {
+  margin: 0 0 6px;
+  font-style: italic;
+  color: #5e4a33;
+}
+#flagMissed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 30vh;
+  overflow: auto;
+}
+#flagMissed button {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #b0745c;
+  background: #f7e2d2;
+  border-radius: 12px;
+  padding: 3px 10px;
+  font-family: Fell, Georgia, serif;
+  color: #7d1f14;
+}
+#flagMissed button:hover {
+  background: #e2cfa6;
+}
+#flagMissed img {
+  width: 24px;
+  height: 18px;
+  margin-right: 4px;
+  border: 1px solid #5c4630;
+  object-fit: cover;
+}
+#flagSetup fieldset {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 0;
+  padding: 8px 0 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#flagSetup legend {
+  float: left;
+  width: 100%;
+  padding: 0 0 4px;
+  font: 13px FellSC, Georgia, serif;
+  letter-spacing: 0.8px;
+  color: #6b5338;
+}
+#flagSetup label {
+  position: relative;
+  cursor: pointer;
+}
+#flagSetup label input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  margin: 0;
+  pointer-events: none;
+}
+#flagSetup label span {
+  display: inline-block;
+  padding: 5px 11px;
+  border: 1px solid #9b805b;
+  border-radius: 14px;
+  background: #fbf4e2a0;
+  font-size: 15px;
+}
+#flagSetup small {
+  font: italic 13px Fell, Georgia, serif;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #6b5338;
+}
+#flagSetup input:checked + span {
+  background: #7d1f14;
+  border-color: #5b150d;
+  color: #fff6e4;
+}
+#flagSetup input:checked + span small {
+  color: #f3dcc0;
+}
+#flagSetup input:focus-visible + span {
+  outline: 2px solid #2c4b55;
+  outline-offset: 2px;
+}
+#flagsPage #profile {
+  position: fixed;
+  z-index: 5;
+}
+@media (max-width: 650px) {
+  #flagsTitle {
+    font-size: 22px;
+  }
+  #flagsQuery {
+    flex: 1 1 100%;
+    order: 3;
+  }
+  #flagsParts {
+    order: 4;
+  }
+  .flagbar-end {
+    margin-left: auto;
+  }
+  #flagGrid {
+    grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+    gap: 10px;
+  }
+  .flag-quiz #flagGrid {
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    gap: 8px;
+  }
+  #flagPrompt {
+    font-size: 18px;
+  }
+  #flagsPage #profile {
+    right: 12px;
+    bottom: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #flagsPage {
+    animation: none;
+  }
 }

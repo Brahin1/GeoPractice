@@ -3632,12 +3632,23 @@ async function start() {
   $("homePractice").onclick = practice;
   $("reset").onclick = reset;
   $("closeProfile").onclick = () => {
+    if (onFlags()) return closeFlagProfile();
     dismissProfile();
     canvas.focus();
   };
   $("expand").onclick = () =>
     expandProfile($("expand").getAttribute("aria-expanded") !== "true");
   document.addEventListener("keydown", (e) => {
+    if (onFlags()) {
+      if (e.key !== "Escape") return;
+      if (!$("flagSetup").hidden) $("flagCancel").click();
+      else if (!$("profile").hidden) closeFlagProfile();
+      else if (document.activeElement === $("flagsQuery") && $("flagsQuery").value) {
+        $("flagsQuery").value = "";
+        filterFlags();
+      }
+      return;
+    }
     // Number keys answer a four-way question.
     if (quiz.on && !$("quizChoices").hidden && /^[1-4]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (document.activeElement?.matches?.("input[type=text], input[type=search]")) return;
@@ -3677,6 +3688,7 @@ async function start() {
   }
   atlasIllustrations(features, buttons);
   $("explore").disabled = $("homePractice").disabled = false;
+  setupFlags();
   document.body.classList.add("ready");
   $("loadStatus").textContent = "";
   const step = (f) =>
@@ -3935,4 +3947,445 @@ async function refreshPolitics(item) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/* ---------- flags page ---------- */
+// A page of every flag, with no map behind it. A flag opens the same country
+// card as the map, and any flag can be shown on the map. Its own practice
+// names a country and asks for its flag among all the flags of a part of the
+// world, keeping score the same way as practice on the map.
+const FLAG_KEY = "atlas-flag-practice";
+const FLAG_PARTS = ["Africa", "Asia", "Europe", "North America", "South America", "Oceania"];
+const fq = {
+  on: false,
+  opts: { set: "world", round: "learn", count: "20", timer: "up" },
+  queue: [],
+  current: null,
+  total: 0,
+  right: 0,
+  done: 0,
+  missed: [],
+  tries: 0,
+  started: 0,
+  paused: 0,
+  limit: 0,
+  clock: 0,
+  hold: 0,
+  busy: false,
+};
+try {
+  Object.assign(fq.opts, JSON.parse(localStorage.getItem(FLAG_KEY) || "{}"));
+} catch {}
+let flagCards = null,
+  flagPart = "all",
+  flagFrom = null;
+const onFlags = () => !$("flagsPage").hidden;
+const flagOf = (c) => "assets/flags/" + c.profile.flag + ".svg";
+// The flags shown, in order: countries first by name, and places that are not
+// countries in their own right among them, marked as territories.
+function buildFlagGrid() {
+  if (flagCards) return;
+  flagCards = new Map();
+  const grid = $("flagGrid");
+  const list = countries
+    .filter((c) => c.profile?.flag && c.name !== "Antarctica")
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const c of list) {
+    const li = document.createElement("li");
+    li.className = "flag-card";
+    const pick = document.createElement("button");
+    pick.type = "button";
+    pick.className = "flag-pick";
+    const img = document.createElement("img");
+    img.src = flagOf(c);
+    img.alt = "";
+    img.width = 160;
+    img.height = 120;
+    img.loading = "lazy";
+    img.decoding = "async";
+    const name = document.createElement("span");
+    name.className = "flag-name";
+    name.textContent = c.name;
+    pick.append(img, name);
+    if (NOT_COUNTRIES.has(c.name)) {
+      const t = document.createElement("small");
+      t.textContent = "Territory";
+      pick.append(t);
+      li.dataset.territory = "";
+    }
+    pick.setAttribute("aria-label", c.name + ", country details");
+    pick.onclick = () => flagPicked(c, li);
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "flag-go";
+    go.textContent = "On the map →";
+    go.setAttribute("aria-label", "Show " + c.name + " on the map");
+    go.onclick = () => showOnMap(c);
+    li.append(pick, go);
+    li.dataset.part = quizContinent(c);
+    li.dataset.name = fold(c.name + " " + (ALSO_CALLED[c.name] || []).join(" "));
+    grid.append(li);
+    flagCards.set(c, li);
+  }
+  $("flagsCount").textContent = list.filter((c) => !NOT_COUNTRIES.has(c.name)).length + " countries";
+}
+// The search box and the part of the world narrow the grid.
+function filterFlags() {
+  if (fq.on) return;
+  const q = fold($("flagsQuery").value);
+  let shown = 0;
+  for (const li of flagCards.values()) {
+    const show = (flagPart === "all" || li.dataset.part === flagPart) && (!q || li.dataset.name.includes(q));
+    li.hidden = !show;
+    if (show) shown++;
+  }
+  $("flagsEmpty").hidden = shown > 0;
+}
+function openFlags() {
+  if (!countries) return;
+  buildFlagGrid();
+  stopQuiz();
+  closeQuality();
+  clearPin();
+  pinned = preview = hovered = null;
+  dismissProfile();
+  const landing = $("landing");
+  landing.hidden = landing.inert = true;
+  $("mapPage").inert = true;
+  mapActive = false;
+  document.body.classList.remove("on-home");
+  document.body.classList.add("on-flags");
+  const page = $("flagsPage");
+  page.hidden = false;
+  page.append($("profile"));
+  $("profileMap").hidden = false;
+  filterFlags();
+  if (matchMedia("(pointer: fine)").matches) $("flagsQuery").focus({ preventScroll: true });
+}
+function leaveFlags() {
+  stopFlagQuiz();
+  const profile = $("profile");
+  profile.hidden = true;
+  profile.inert = false;
+  expandProfile(false, false);
+  selected = null;
+  $("profileMap").hidden = true;
+  $("mapPage").append(profile);
+  $("flagsPage").hidden = true;
+  document.body.classList.remove("on-flags");
+}
+// From the flags back onto the map, flying to a country if one is given.
+function showOnMap(c) {
+  leaveFlags();
+  $("mapPage").inert = false;
+  mapActive = true;
+  needsDraw = labelsDirty = outlineDirty = true;
+  if (c) {
+    worldView(false);
+    focus(c, true);
+  } else reset();
+  canvas.focus({ preventScroll: true });
+}
+function flagPicked(c, li) {
+  if (fq.on) return flagAnswer(c, li);
+  flagFrom = li;
+  selected = c;
+  showProfile(c);
+}
+function closeFlagProfile() {
+  dismissProfile();
+  flagFrom?.querySelector(".flag-pick")?.focus({ preventScroll: true });
+}
+
+// Flag practice on this page.
+function flagPool(set) {
+  return quizPool(set, true);
+}
+function showFlagSetup() {
+  dismissProfile();
+  $("flagDone").hidden = true;
+  if (fq.on && !fq.paused) {
+    fq.paused = performance.now();
+    $("flagBar").hidden = true;
+  }
+  const form = $("flagSetup");
+  for (const key of ["set", "round", "count", "timer"]) {
+    const box = form.querySelector(`input[name="f${key}"][value="${CSS.escape(fq.opts[key])}"]`);
+    if (box) box.checked = true;
+  }
+  updateFlagCount();
+  form.hidden = false;
+  $("flagsPractice").setAttribute("aria-pressed", "true");
+  form.querySelector("input:checked")?.focus({ preventScroll: true });
+}
+function updateFlagCount() {
+  const set = $("flagSetup").querySelector('input[name="fset"]:checked')?.value || "world";
+  $("flagAll").textContent = "All " + flagPool(set).length;
+}
+function readFlagSetup() {
+  const form = $("flagSetup");
+  for (const key of ["set", "round", "count", "timer"]) {
+    const v = form.querySelector(`input[name="f${key}"]:checked`)?.value;
+    if (v) fq.opts[key] = v;
+  }
+  try {
+    localStorage.setItem(FLAG_KEY, JSON.stringify(fq.opts));
+  } catch {}
+}
+function startFlagQuiz(only) {
+  dismissProfile();
+  $("flagSetup").hidden = $("flagDone").hidden = true;
+  clearTimeout(fq.hold);
+  clearInterval(fq.clock);
+  const all = flagPool(fq.opts.set);
+  let pool = all.slice();
+  if (only?.length) pool = pool.filter((item) => only.some((m) => m.name === item.name));
+  shuffle(pool);
+  const count = fq.opts.count === "all" || only?.length ? pool.length : Math.min(pool.length, +fq.opts.count);
+  fq.queue = pool.slice(0, count);
+  for (const item of fq.queue) item.missed = false;
+  fq.total = fq.queue.length;
+  fq.right = fq.done = 0;
+  fq.missed = [];
+  fq.on = true;
+  fq.paused = 0;
+  fq.busy = false;
+  fq.started = performance.now();
+  fq.limit = /^\d+$/.test(fq.opts.timer) ? +fq.opts.timer * 1000 : 0;
+  // Every flag of the set is on the board, shuffled and without names, so
+  // the place of a flag gives nothing away.
+  $("flagsQuery").value = "";
+  const grid = $("flagGrid");
+  for (const li of flagCards.values()) {
+    li.hidden = true;
+    li.classList.remove("right", "wrong", "done", "reveal");
+  }
+  for (const item of shuffle(all)) {
+    const li = flagCards.get(item.country);
+    li.hidden = false;
+    // The usual label names the country, which would give the answer away.
+    li.firstChild.setAttribute("aria-label", "Flag");
+    grid.append(li);
+  }
+  $("flagsEmpty").hidden = true;
+  document.body.classList.add("flag-quiz");
+  $("flagsPractice").setAttribute("aria-pressed", "true");
+  $("flagBar").hidden = false;
+  $("flagClock").hidden = fq.opts.timer === "off";
+  fq.clock = setInterval(tickFlagQuiz, 250);
+  tickFlagQuiz();
+  $("flagsPage").scrollTop = 0;
+  nextFlag();
+}
+function tickFlagQuiz() {
+  if (!fq.on || fq.paused) return;
+  const spent = performance.now() - fq.started;
+  if (fq.opts.timer === "up") $("flagClock").textContent = clockText(spent);
+  else if (fq.limit) {
+    $("flagClock").textContent = clockText(fq.limit - spent);
+    $("flagClock").classList.toggle("late", fq.limit - spent < 15000);
+    if (spent >= fq.limit) finishFlagQuiz(true);
+  }
+}
+function updateFlagBar() {
+  $("flagRight").textContent = fq.right + "/" + fq.total;
+  $("flagWrong").textContent = fq.missed.length;
+  $("flagLeft").textContent = fq.total - fq.done;
+  $("flagFill").style.width = ((100 * fq.done) / Math.max(1, fq.total)).toFixed(1) + "%";
+}
+function setFlagNote(text, tone = "") {
+  $("flagNote").textContent = text;
+  $("flagNote").className = tone;
+}
+function nextFlag() {
+  fq.busy = false;
+  fq.askedAt = performance.now();
+  fq.tries = 0;
+  setFlagNote("");
+  updateFlagBar();
+  if (!fq.queue.length) return finishFlagQuiz();
+  const item = (fq.current = fq.queue.shift());
+  const b = document.createElement("b");
+  b.textContent = item.name;
+  $("flagPrompt").replaceChildren("Find the flag of ", b);
+}
+// A wrong flag shows its name for a moment, so a miss still teaches.
+function flash(li, tone, ms) {
+  li.classList.add(tone);
+  setTimeout(() => li.classList.remove(tone), ms);
+}
+function flagAnswer(c, li) {
+  const item = fq.current;
+  if (!item || fq.busy || fq.paused || li.classList.contains("done")) return;
+  // A late click on the flag just marked shouldn't count against the next one.
+  if (li === fq.lastLi && performance.now() - fq.askedAt < 700) return;
+  if (c === item.country) {
+    fq.busy = true;
+    fq.done++;
+    if (!item.missed) fq.right++;
+    li.classList.add("right", "done");
+    setFlagNote(item.missed ? "Got it this time: " + item.name + "." : "Right! " + item.name + ".", "good");
+    updateFlagBar();
+    fq.hold = setTimeout(() => {
+      li.classList.remove("right");
+      nextFlag();
+    }, reducedMotion.matches ? 500 : 800);
+    return;
+  }
+  flash(li, "wrong", 1600);
+  flagMiss(false, c.name);
+}
+// A wrong flag, or "Show me". In a Learn round a country gets three tries
+// before its flag is shown, and then comes back a few questions later.
+function flagMiss(giveUp, what) {
+  const item = fq.current;
+  if (!item || fq.busy) return;
+  if (!item.missed) {
+    item.missed = true;
+    fq.missed.push(item);
+  }
+  fq.tries++;
+  const learn = fq.opts.round === "learn";
+  if (learn && !giveUp && fq.tries < 3) {
+    setFlagNote("That is the flag of " + what + ". Try again.", "bad");
+    updateFlagBar();
+    return;
+  }
+  fq.busy = true;
+  if (learn) fq.queue.splice(Math.min(fq.queue.length, 3 + Math.floor(Math.random() * 3)), 0, item);
+  else fq.done++;
+  updateFlagBar();
+  setFlagNote((what ? "That is the flag of " + what + ". " : "") + "The flag of " + item.name + " is marked.", "bad");
+  const li = (fq.lastLi = flagCards.get(item.country));
+  li.classList.add("reveal");
+  if (!learn) li.classList.add("done");
+  li.scrollIntoView({ block: "nearest", behavior: reducedMotion.matches ? "auto" : "smooth" });
+  fq.hold = setTimeout(() => {
+    li.classList.remove("reveal");
+    nextFlag();
+  }, reducedMotion.matches ? 1400 : 2200);
+}
+function finishFlagQuiz(timeUp) {
+  if (!fq.on) return;
+  clearTimeout(fq.hold);
+  clearInterval(fq.clock);
+  for (const li of flagCards.values()) li.classList.remove("right", "reveal");
+  const spent = performance.now() - fq.started;
+  fq.current = null;
+  fq.busy = true;
+  updateFlagBar();
+  const pct = fq.done ? Math.round((100 * fq.right) / fq.total) : 0;
+  $("flagScore").textContent = fq.right + " of " + fq.total + " right" + (fq.done ? " · " + pct + "%" : "");
+  const set = QUIZ_SETS.find(([v]) => v === fq.opts.set)?.[1] || "";
+  const parts = [set + " flags", fq.opts.round === "learn" ? "Learn" : "Test", "time " + clockText(timeUp ? fq.limit : spent)];
+  if (timeUp) parts.push("time ran out with " + (fq.total - fq.done) + " left");
+  else if (fq.done < fq.total) parts.push(fq.total - fq.done + " not asked");
+  $("flagSummary").textContent = parts.join(" · ");
+  const list = $("flagMissed");
+  list.textContent = "";
+  for (const item of fq.missed) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.type = "button";
+    const img = document.createElement("img");
+    img.src = flagOf(item.country);
+    img.alt = "";
+    img.width = 24;
+    img.height = 18;
+    b.append(img, " ", item.name);
+    b.onclick = () => {
+      selected = item.country;
+      showProfile(item.country);
+    };
+    li.append(b);
+    list.append(li);
+  }
+  $("flagMissedBox").hidden = !fq.missed.length;
+  $("flagRetry").hidden = !fq.missed.length;
+  $("flagBar").hidden = true;
+  $("flagDone").hidden = false;
+  ($("flagRetry").hidden ? $("flagAgain") : $("flagRetry")).focus({ preventScroll: true });
+}
+// Ends a round and puts the grid back in order, names showing.
+function stopFlagQuiz() {
+  clearTimeout(fq.hold);
+  clearInterval(fq.clock);
+  fq.on = false;
+  fq.paused = 0;
+  fq.current = null;
+  document.body.classList.remove("flag-quiz");
+  $("flagsPractice").setAttribute("aria-pressed", "false");
+  $("flagBar").hidden = $("flagSetup").hidden = $("flagDone").hidden = true;
+  if (!flagCards) return;
+  const grid = $("flagGrid");
+  for (const [c, li] of flagCards) {
+    li.classList.remove("right", "wrong", "done", "reveal");
+    li.firstChild.setAttribute("aria-label", c.name + ", country details");
+    grid.append(li);
+  }
+  filterFlags();
+}
+function setupFlags() {
+  const parts = $("flagsParts");
+  for (const [value, label] of [["all", "All"], ...FLAG_PARTS.map((p) => [p, p])]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(value === flagPart));
+    b.onclick = () => {
+      flagPart = value;
+      for (const o of parts.children) o.setAttribute("aria-pressed", String(o === b));
+      filterFlags();
+    };
+    parts.append(b);
+  }
+  const sets = $("flagSets");
+  for (const [value, label] of QUIZ_SETS.filter(([v]) => v !== "us")) {
+    const row = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "fset";
+    input.value = value;
+    const span = document.createElement("span");
+    span.textContent = label;
+    row.append(input, span);
+    sets.append(row);
+  }
+  $("flagsQuery").oninput = filterFlags;
+  $("flagsHome").onclick = () => {
+    leaveFlags();
+    goHome();
+  };
+  $("flagsMap").onclick = () => showOnMap(null);
+  $("homeFlags").onclick = openFlags;
+  $("mapFlags").onclick = openFlags;
+  $("profileMap").onclick = () => selected && showOnMap(selected);
+  $("flagsPractice").onclick = () =>
+    fq.on || !$("flagSetup").hidden || !$("flagDone").hidden ? stopFlagQuiz() : showFlagSetup();
+  $("flagSetup").addEventListener("change", updateFlagCount);
+  $("flagSetup").onsubmit = (e) => {
+    e.preventDefault();
+    readFlagSetup();
+    startFlagQuiz();
+  };
+  $("flagCancel").onclick = () => {
+    $("flagSetup").hidden = true;
+    if (!fq.on) return stopFlagQuiz();
+    fq.started += performance.now() - fq.paused;
+    fq.paused = 0;
+    $("flagBar").hidden = false;
+  };
+  $("flagSkip").onclick = () => flagMiss(true, "");
+  $("flagRestart").onclick = () => startFlagQuiz();
+  $("flagOptions").onclick = showFlagSetup;
+  $("flagEnd").onclick = () => finishFlagQuiz();
+  $("flagAgain").onclick = () => startFlagQuiz();
+  $("flagChange").onclick = showFlagSetup;
+  $("flagLeave").onclick = stopFlagQuiz;
+  $("flagRetry").onclick = () => startFlagQuiz(fq.missed.slice());
+  // The practice bar sits just under the header, however tall it wraps.
+  const bar = document.querySelector(".flagbar");
+  new ResizeObserver(() => $("flagsPage").style.setProperty("--flagbar", bar.offsetHeight + "px")).observe(bar);
+  $("homeFlags").disabled = false;
+  if (location.hash === "#flags") openFlags();
 }
