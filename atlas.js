@@ -1673,6 +1673,24 @@ function drawQuizMark(m, now, k) {
   }
   border.restore();
 }
+// The places already named in "Click and name" keep a soft wash of colour,
+// so what is left to find shows at a glance.
+const NAMED_TONES = { good: ["#5f9a3a8c", "#2f5a24"], late: ["#d9a62a8c", "#7a5a14"], miss: ["#c4462a80", "#8f2414"] };
+function drawNamed(k) {
+  border.save();
+  border.lineWidth = 1.6 / k;
+  for (const [name, tone] of quiz.named) {
+    const item = quiz.choosable?.get(name);
+    if (!item) continue;
+    const shape = item.kind === "state" ? item.region.shape : countryShape(item.country);
+    const [fill, line] = NAMED_TONES[tone];
+    border.fillStyle = fill;
+    border.fill(shape);
+    border.strokeStyle = line;
+    border.stroke(shape);
+  }
+  border.restore();
+}
 const effects = [];
 let selectedAt = 0;
 let outlineDirty = true;
@@ -1738,6 +1756,7 @@ function drawOutline(now) {
     drawMark({ type: "country", country: selected, point: selected.point }, true, now);
   if (preview && !samePlace(preview, pinned) && !(preview.type === "country" && preview.country === selected))
     drawMark(preview, false, now);
+  if (quiz.named?.size) drawNamed(k);
   if (quiz.mark) drawQuizMark(quiz.mark, now, k);
   if (hoveredRegion) {
     border.fillStyle = "#fff6d840";
@@ -2097,7 +2116,8 @@ function frameWork(now) {
   }
   const animating =
     effects.length || pulsing || ((selected || pinned) && now - selectedAt < 500) || quiz.mark?.tone === "reveal";
-  const outlineShown = selected || pinned || preview || hovered || hoveredRegion || effects.length || quiz.mark;
+  const outlineShown =
+    selected || pinned || preview || hovered || hoveredRegion || effects.length || quiz.mark || quiz.named?.size;
   if (outlineDirty || animating || (outlineView && !sameView(outlineView))) {
     if (outlineDirty || animating || !fast || !outlineView || !moving || !outlineShown || drifted(outlineView, now - outlineDrawn, 320)) {
       outlineDirty = false;
@@ -2526,9 +2546,12 @@ const usOf = () => countries.find((c) => c.key === "united-states-of-america");
 const flagAsk = () => quiz.opts.ask.startsWith("flag");
 const mapAnswer = () => quiz.opts.ask === "find" || quiz.opts.ask === "flagfind";
 const choiceAsk = () => quiz.opts.ask === "flagpick" || quiz.opts.ask === "flagname";
+// You choose the place: click any one on the map, then type what it is.
+const pickAsk = () => quiz.opts.ask === "pick";
 const ASK_NAMES = {
   find: "Find on the map",
   name: "Type the name",
+  pick: "Click and name",
   flagfind: "Flag to map",
   flagpick: "Pick the flag",
   flagname: "Name the flag",
@@ -2736,9 +2759,13 @@ async function startQuiz(only) {
   if (only?.length) pool = pool.filter((item) => only.some((m) => m.name === item.name));
   shuffle(pool);
   const count = quiz.opts.count === "all" || only?.length ? pool.length : Math.min(pool.length, +quiz.opts.count);
-  quiz.queue = pool.slice(0, count);
-  for (const item of quiz.queue) item.missed = false;
-  quiz.total = quiz.queue.length;
+  // With "Click and name" any place in the set may be chosen, in any order;
+  // the count is how many to name.
+  quiz.choosable = pickAsk() ? new Map(pool.map((item) => [item.name, item])) : null;
+  quiz.named = new Map();
+  quiz.queue = pickAsk() ? [] : pool.slice(0, count);
+  for (const item of pickAsk() ? pool : quiz.queue) item.missed = false;
+  quiz.total = pickAsk() ? count : quiz.queue.length;
   quiz.right = quiz.done = 0;
   quiz.missed = [];
   quiz.on = true;
@@ -2753,6 +2780,7 @@ async function startQuiz(only) {
   $("practice").setAttribute("aria-pressed", "true");
   $("quizBar").hidden = false;
   $("quizAnswer").hidden = quiz.opts.ask !== "name";
+  outlineDirty = true;
   // Room for the flag is kept before the map fits the set around the bar.
   $("quizFlag").hidden = !(quiz.opts.ask === "flagfind" || quiz.opts.ask === "flagname");
   $("quizChoices").hidden = !choiceAsk();
@@ -2798,6 +2826,7 @@ function nextQuestion() {
   quiz.tries = 0;
   setQuizNote("");
   updateQuizBar();
+  if (pickAsk()) return askToPick();
   if (!quiz.queue.length) return finishQuiz();
   const item = (quiz.current = quiz.queue.shift());
   target = item.kind === "state" ? item.region : item.country;
@@ -2843,6 +2872,7 @@ function nextQuestion() {
 }
 // A click on the map while practising.
 function quizClick(cursor, point) {
+  if (pickAsk()) return pickPlace(cursor, point);
   const item = quiz.current;
   if (!item || quiz.busy || quiz.paused || !mapAnswer()) return;
   const c = countryAt(cursor);
@@ -2859,6 +2889,7 @@ function quizRight(point) {
   quiz.busy = true;
   quiz.done++;
   if (!item.missed) quiz.right++;
+  if (pickAsk()) quiz.named.set(item.name, item.missed ? "late" : "good");
   if (point) stamp(point, true);
   setQuizMark(item, "good", choiceAsk() ? 1400 : 1000);
   setQuizNote(item.missed ? "Got it this time: " + item.name + "." : "Right! " + item.name + ".", "good");
@@ -2883,20 +2914,29 @@ function quizMiss(point, giveUp, what, picked) {
   quiz.tries++;
   if (point) stamp(point, false);
   const learn = quiz.opts.round === "learn";
-  const find = mapAnswer();
+  const find = mapAnswer() || pickAsk();
   if (find && learn && !giveUp && quiz.tries < 3) {
     setQuizNote((what ? "That is " + what + ". " : "Not quite. ") + "Try again.", "bad");
+    if (pickAsk()) $("quizInput").select();
     updateQuizBar();
     return;
   }
   quiz.busy = true;
-  if (learn) quiz.queue.splice(Math.min(quiz.queue.length, 3 + Math.floor(Math.random() * 3)), 0, item);
+  if (pickAsk()) {
+    // In a Learn round the place stays open to name again later; in a Test it
+    // is done, and stays marked as missed.
+    if (!learn) {
+      quiz.done++;
+      quiz.named.set(item.name, "miss");
+    }
+  } else if (learn) quiz.queue.splice(Math.min(quiz.queue.length, 3 + Math.floor(Math.random() * 3)), 0, item);
   else quiz.done++;
   updateQuizBar();
   let told = (what ? "That is " + what + ". " : "") + "Here is " + item.name + ".";
   if (quiz.opts.ask === "flagpick")
     told = (what ? "That is the flag of " + what + ". " : "") + "The flag of " + item.name + " is marked.";
   else if (quiz.opts.ask === "flagname") told = "That is the flag of " + item.name + ".";
+  else if (pickAsk()) told = "That is " + item.name + ".";
   setQuizNote(told, "bad");
   markChoices(item, picked);
   setQuizMark(item, "reveal", 2200);
@@ -2916,7 +2956,45 @@ function quizTyped(text) {
     .filter(Boolean)
     .map(foldName);
   if (names.some((n) => n === said || (n.length > 4 && nearly(n, said)))) quizRight(null);
-  else quizMiss(null, true, "");
+  else quizMiss(null, !pickAsk(), "");
+}
+// "Click and name": waiting for a place to be chosen.
+function askToPick() {
+  quiz.current = null;
+  target = null;
+  quiz.mark = null;
+  outlineDirty = labelsDirty = true;
+  if (quiz.done >= quiz.total) return finishQuiz();
+  const states = quiz.opts.set === "us";
+  $("quizPrompt").textContent = states ? "Click any state, then type its name" : "Click any country, then type its name";
+  $("quizAnswer").hidden = true;
+  $("quizSkip").disabled = true;
+}
+function pickPlace(cursor, point) {
+  if (quiz.busy || quiz.paused) return;
+  const c = countryAt(cursor);
+  if (!c) return inkDrop(point, "#2c4b55");
+  const states = quiz.opts.set === "us";
+  const place = states ? (c === usOf() ? regionAt(c, point) : null) : c;
+  const item = place && quiz.choosable.get(place.name);
+  if (!item) {
+    inkDrop(point, "#2c4b55");
+    return setQuizNote(states ? "Pick one of the states." : "That one is not in this round.", "");
+  }
+  const named = quiz.named.get(item.name);
+  if (named) return setQuizNote(named === "miss" ? "That was " + item.name + "." : "You named " + item.name + " already.", named === "miss" ? "bad" : "good");
+  inkDrop(point);
+  if (quiz.current !== item) quiz.tries = 0;
+  target = item.kind === "state" ? item.region : item.country;
+  quiz.current = item;
+  setQuizMark(item, "ask", 0);
+  setQuizNote("");
+  $("quizPrompt").textContent = states ? "Which state is this?" : "Which country is this?";
+  $("quizAnswer").hidden = false;
+  $("quizSkip").disabled = false;
+  const input = $("quizInput");
+  input.value = "";
+  input.focus({ preventScroll: true });
 }
 // Four answers to choose from: the right one and three others from the same
 // part of the world, so the choice takes a real look at the flag.
@@ -3007,7 +3085,7 @@ function finishQuiz(timeUp) {
     "time " + clockText(timeUp ? quiz.limit : spent),
   ];
   if (timeUp) parts.push("time ran out with " + (quiz.total - quiz.done) + " left");
-  else if (quiz.done < quiz.total) parts.push((quiz.total - quiz.done) + " not asked");
+  else if (quiz.done < quiz.total) parts.push((quiz.total - quiz.done) + (pickAsk() ? " not named" : " not asked"));
   $("quizSummary").textContent = parts.join(" · ");
   const list = $("quizMissed");
   list.textContent = "";
@@ -3045,6 +3123,8 @@ function stopQuiz() {
   quiz.paused = 0;
   quiz.current = null;
   quiz.mark = null;
+  quiz.named = null;
+  $("quizSkip").disabled = false;
   target = null;
   outlineDirty = labelsDirty = true;
   document.body.classList.remove("practicing", "naming");
